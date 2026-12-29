@@ -10,22 +10,16 @@ Deputize lets Claude hand coding work to another model and check the result. You
 
 Use one copy per person, on a computer you control. [OpenAI’s sign-in terms](https://openai.com/policies/sign-in-with-chatgpt-terms/) require that only you control where your sign-in runs. Use your own account. No shared hosting or shared organization connector.
 
-## Build once for either path
+## Before you start
 
-You need Claude, a ChatGPT plan with Codex access, Git and Node.js 18.19 or newer with npm. In a terminal in this folder, run each command in order.
-
-```sh
-npm ci
-npm run build
-```
-
-The build creates both files in `dist/`. Choose how Claude will connect.
+You need Claude, a ChatGPT plan with Codex access, Git and Node.js 18.19 or newer with npm. Choose how Claude will connect.
 
 ## Only on this computer
 
-1. Create a dedicated projects folder, for example `~/deputize-projects`. Keep private files and `~/.deputize` outside it.
-2. In Claude Desktop, open **Settings → Desktop app → Extensions → Manage**, or **Settings → Extensions**. Drag `dist/deputize.mcpb` onto the page. Review it, select **Install** and choose your projects folder. On Windows, keep the sandbox set to `elevated`. See [Claude’s local installation instructions](https://claude.com/docs/connectors/custom/add-unlisted.md).
-3. Ask Claude to call `check_setup`, then `install_codex` if needed, then `sign_in`. Sign in yourself in the browser on this computer. Ask Claude to call `check_setup` again.
+1. [Download `deputize.mcpb`](https://github.com/tnguyen91/deputize/releases/latest/download/deputize.mcpb) from the latest release.
+2. Create a dedicated projects folder, for example `~/deputize-projects`. Keep private files and `~/.deputize` outside it.
+3. In Claude Desktop, open **Settings → Desktop app → Extensions → Manage**, or **Settings → Extensions**. Drag `deputize.mcpb` onto the page. Review it, select **Install** and choose your projects folder. On Windows, keep the sandbox set to `elevated`. See [Claude’s local installation instructions](https://claude.com/docs/connectors/custom/add-unlisted.md).
+4. Ask Claude to call `check_setup`, then `install_codex` if needed, then `sign_in`. Sign in yourself in the browser on this computer. Ask Claude to call `check_setup` again.
 
 Claude Desktop starts the server over standard input and output (stdio). This path needs no public address, connector key or Tailscale.
 
@@ -33,19 +27,28 @@ Claude Desktop starts the server over standard input and output (stdio). This pa
 
 Keep your computer on, awake and online. Linux setup requires systemd user services.
 
-1. Run the setup command. It prints the key file’s location, normally `~/.deputize/remote-key`. Repeating setup keeps your key.
+1. Get the source and build it. Run the later `node` commands in the same folder.
+
+   ```sh
+   git clone https://github.com/tnguyen91/deputize.git
+   cd deputize
+   npm ci
+   npm run build
+   ```
+
+2. Run the setup command. It prints the key file’s location, normally `~/.deputize/remote-key`. Repeating setup keeps your key.
 
    ```sh
    node dist/deputize.mjs remote setup
    ```
 
-2. **Linux** setup installs and starts `deputize.service`. Run `loginctl enable-linger` to keep it running after logout. **macOS and Windows** users should keep this command running in a terminal and start it again after a restart.
+3. **Linux** setup installs and starts `deputize.service`. Run `loginctl enable-linger` to keep it running after logout. **macOS and Windows** users should keep this command running in a terminal and start it again after a restart.
 
    ```sh
    node dist/deputize.mjs remote
    ```
 
-3. Install [Tailscale](https://tailscale.com/download) on this computer and sign in. In another terminal, run this on Linux. Omit `sudo` on Windows and on macOS with the Tailscale app.
+4. Install [Tailscale](https://tailscale.com/download) on this computer and sign in. In another terminal, run this on Linux. Omit `sudo` on Windows and on macOS with the Tailscale app.
 
    ```sh
    sudo tailscale funnel --bg 8787
@@ -53,10 +56,10 @@ Keep your computer on, awake and online. Linux setup requires systemd user servi
 
    Follow the browser prompt to enable [Funnel](https://tailscale.com/kb/1223/funnel). Append `/mcp` to the public HTTPS address it prints, for example `https://example.ts.net/mcp`.
 
-4. Open Claude’s [Connectors directory](https://claude.ai/customize/connectors). Select **Add → Add custom connector**. Enter the HTTPS URL ending in `/mcp`. Use **Deputize** if asked for a name. Click **Continue**.
-5. Open the key file privately in a text editor. Choose **API key**, paste just the key and select `x-api-key` under **Send as** or the header selector. If **API key** is missing, choose **No sign-in** and add `x-api-key` with that value under **Request headers**. Look under **Advanced** if needed. [Claude’s connector instructions](https://claude.com/docs/connectors/custom/add-unlisted.md) cover both forms.
-6. Click **Add**, then **Connect** if shown. Ask Claude to call `check_setup`, then `install_codex` if needed, then `sign_in`.
-7. Open [OpenAI’s device page](https://auth.openai.com/codex/device) yourself. Sign in with your own ChatGPT account and enter the one-time code within 15 minutes. You may need to enable device code login in ChatGPT’s security settings first. Ask Claude to call `check_setup` again.
+5. Open Claude’s [Connectors directory](https://claude.ai/customize/connectors). Select **Add → Add custom connector**. Enter the HTTPS URL ending in `/mcp`. Use **Deputize** if asked for a name. Click **Continue**.
+6. Open the key file privately in a text editor. Choose **API key**, paste just the key and select `x-api-key` under **Send as** or the header selector. If **API key** is missing, choose **No sign-in** and add `x-api-key` with that value under **Request headers**. Look under **Advanced** if needed. [Claude’s connector instructions](https://claude.com/docs/connectors/custom/add-unlisted.md) cover both forms.
+7. Click **Add**, then **Connect** if shown. Ask Claude to call `check_setup`, then `install_codex` if needed, then `sign_in`.
+8. Open [OpenAI’s device page](https://auth.openai.com/codex/device) yourself. Sign in with your own ChatGPT account and enter the one-time code within 15 minutes. You may need to enable device code login in ChatGPT’s security settings first. Ask Claude to call `check_setup` again.
 
 ## How it works
 
@@ -124,7 +127,9 @@ Only one task can run per project at a time. Status calls can wait up to 45 seco
 
 ## Updating
 
-Stop active tasks and get the updated source. Run `npm ci` and `npm run build` again. Reinstall the new `.mcpb` in Claude Desktop. For Linux HTTP use, rerun `node dist/deputize.mjs remote setup` to refresh the service. On macOS or Windows restart `node dist/deputize.mjs remote`. Update both copies if you use both. They write the same profile.
+Stop active tasks. For Claude Desktop, [download the latest `deputize.mcpb`](https://github.com/tnguyen91/deputize/releases/latest/download/deputize.mcpb) and install it again.
+
+For the connector, get the updated source and run `npm ci` and `npm run build` again. On Linux, rerun `node dist/deputize.mjs remote setup` to refresh the service. On macOS or Windows restart `node dist/deputize.mjs remote`. Update both copies if you use both. They write the same profile.
 
 Ask Claude to run `check_setup`. If the private CLI version differs from the one Deputize needs, call `install_codex` before starting tasks. Deputize leaves `DEPUTIZE_CODEX_BINARY` overrides alone.
 
