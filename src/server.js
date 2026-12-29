@@ -15,8 +15,8 @@ const onWindows = process.platform === "win32";
 const onLinux = process.platform === "linux";
 
 const CODEX_VERSION = "0.180.0";
-// Claude ends a connector call after 240 to 300 seconds.
-const MAX_WAIT_SECONDS = 200;
+// Claude Code ended a connector call after about 180 seconds. The rest is for comparing the files at the end.
+const MAX_WAIT_SECONDS = 150;
 const MAX_REPLY_CHARS = 12_000;
 // Every model call sends the whole conversation again. Without a limit, one long task grew to 212,000 tokens per call
 // and used 63% of a five-hour allowance, three quarters of it for text the model had already seen.

@@ -125,7 +125,7 @@ Running tasks can continue after shutdown. Use `stop_task` first to stop them.
 
 ## Limits
 
-Only one task can run per project at a time. Status calls can wait up to 200 seconds. In lists of more than 100 changes, a top-level folder with more than 20 new files becomes one line. Replies are cut at 12,000 characters. File listings show up to 300 files and reads return up to 400 lines. HTTP accepts only POST to `/mcp`, with a 1 MiB body limit. The server accepts up to 200 simultaneous connections. It checks for incomplete headers every two seconds with a ten-second timeout. All callers share separate limits of 300 authenticated requests and 20 failed key checks per minute.
+Only one task can run per project at a time. Status calls can wait up to 150 seconds. In lists of more than 100 changes, a top-level folder with more than 20 new files becomes one line. Replies are cut at 12,000 characters. File listings show up to 300 files and reads return up to 400 lines. HTTP accepts only POST to `/mcp`, with a 1 MiB body limit. The server accepts up to 200 simultaneous connections. It checks for incomplete headers every two seconds with a ten-second timeout. All callers share separate limits of 300 authenticated requests and 20 failed key checks per minute.
 
 ## Updating
 
