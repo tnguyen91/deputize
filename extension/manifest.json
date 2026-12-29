@@ -1,0 +1,103 @@
+{
+  "manifest_version": "0.3",
+  "name": "deputize",
+  "display_name": "Deputize",
+  "version": "1.0.0",
+  "description": "Let Claude run coding tasks through the Codex CLI and review changes over MCP.",
+  "author": {
+    "name": "tnguyen91"
+  },
+  "server": {
+    "type": "node",
+    "entry_point": "deputize.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/deputize.mjs"
+      ],
+      "env": {
+        "DEPUTIZE_PROJECTS": "${user_config.projects_folder}",
+        "DEPUTIZE_WINDOWS_SANDBOX": "${user_config.windows_sandbox}"
+      }
+    }
+  },
+  "user_config": {
+    "projects_folder": {
+      "type": "directory",
+      "title": "Projects folder",
+      "description": "Choose a dedicated folder for projects. Keep private files and the Deputize data folder outside it.",
+      "required": true
+    },
+    "windows_sandbox": {
+      "type": "string",
+      "title": "Windows sandbox",
+      "description": "On Windows, keep elevated. Use unelevated only if the sandbox fails to start.",
+      "default": "elevated",
+      "required": false
+    }
+  },
+  "tools": [
+    {
+      "name": "check_setup",
+      "description": "Check install and sign-in"
+    },
+    {
+      "name": "list_models",
+      "description": "Models your account can use"
+    },
+    {
+      "name": "install_codex",
+      "description": "Install a private copy of Codex"
+    },
+    {
+      "name": "sign_in",
+      "description": "Open the ChatGPT sign-in page"
+    },
+    {
+      "name": "sign_out",
+      "description": "Remove the sign-in from Deputize"
+    },
+    {
+      "name": "start_task",
+      "description": "Start a coding task in a project"
+    },
+    {
+      "name": "task_status",
+      "description": "Progress or final report"
+    },
+    {
+      "name": "continue_task",
+      "description": "Send follow-up instructions"
+    },
+    {
+      "name": "stop_task",
+      "description": "Stop a running task"
+    },
+    {
+      "name": "list_tasks",
+      "description": "Recent tasks"
+    },
+    {
+      "name": "review_changes",
+      "description": "See what changed on disk"
+    },
+    {
+      "name": "list_project_files",
+      "description": "List project files"
+    },
+    {
+      "name": "read_project_file",
+      "description": "Read a project file"
+    }
+  ],
+  "compatibility": {
+    "platforms": [
+      "linux",
+      "darwin",
+      "win32"
+    ],
+    "runtimes": {
+      "node": ">=18.19.0"
+    }
+  }
+}

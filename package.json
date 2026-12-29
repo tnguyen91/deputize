@@ -1,0 +1,26 @@
+{
+  "name": "deputize",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Let Claude run coding tasks through the Codex CLI and review changes over MCP.",
+  "license": "MIT",
+  "author": "tnguyen91",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tnguyen91/deputize"
+  },
+  "engines": {
+    "node": ">=18.19.0"
+  },
+  "scripts": {
+    "test": "node --test",
+    "build": "node build.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/mcpb": "^2.1.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "esbuild": "^0.28.2",
+    "zod": "^4.6.7"
+  }
+}

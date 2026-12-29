@@ -1,0 +1,51 @@
+#!/bin/sh
+set -eu
+echo "$*" >> "$HOME/codex.calls"
+case "$*" in
+  --version) echo "stand-in Codex" ;;
+  "login status")
+    if test -f "$HOME/signed-out"; then echo "Not logged in" >&2; exit 1; fi
+    echo "Logged in"
+    ;;
+  "login --device-auth")
+    echo $$ >> "$HOME/children"
+    printf '1. Open this link in your browser and sign in to your account\n   \033[94mhttps://auth.openai.com/codex/device\033[0m\n'
+    sleep 0.2
+    printf '\n2. Enter this one-time code \033[90m(expires in 15 minutes)\033[0m\n   \033[94mABCD-EFGHI\033[0m'
+    exec sleep 30
+    ;;
+  login)
+    echo $$ >> "$HOME/children"
+    echo "https://auth.openai.com/browser"
+    exec sleep 30
+    ;;
+  logout) touch "$HOME/signed-out" ;;
+  "debug models")
+    if test -f "$HOME/models"; then cat "$HOME/models"; exit 0; fi
+    cat <<'EOF'
+{"models":[
+  {"visibility":"list","slug":"ochre","priority":20,"description":"Second","default_reasoning_level":"steady","supported_reasoning_levels":[{"effort":"quick"},{"effort":"steady"}]},
+  {"visibility":"hide","slug":"hidden","priority":0,"supported_reasoning_levels":[]},
+  {"visibility":"list","slug":"cobalt","priority":10,"description":"First","default_reasoning_level":"quick","supported_reasoning_levels":[{"effort":"quick"},{"effort":"high"}]}
+]}
+EOF
+    ;;
+  "exec --json "*)
+    echo $$ >> "$HOME/children"
+    cp "$CODEX_HOME/config.toml" "$HOME/launched.toml"
+    cp "$CODEX_HOME/internet.config.toml" "$HOME/launched-internet.toml"
+    echo '{"type":"thread.started","thread_id":"demo-thread"}'
+    cat > result.txt
+    for i in $(seq 1 600); do
+      if test -f finish; then
+        echo '{"type":"item.completed","item":{"type":"agent_message","text":"All done"}}'
+        echo '{"type":"turn.completed"}'
+        exit 0
+      fi
+      if test -f crash; then exit 1; fi
+      sleep 0.05
+    done
+    exit 2
+    ;;
+  *) echo "Unexpected Codex command" >&2; exit 1 ;;
+esac

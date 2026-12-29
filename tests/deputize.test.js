@@ -1,0 +1,309 @@
+import { unpackExtension } from "@anthropic-ai/mcpb";
+import { bundle, source, host, read, touch, ping, fixture, waitFor } from "./fixture.js";
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { once } from "node:events";
+import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import path from "node:path";
+import { before, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+before(async () => {
+  await run(process.execPath, ["build.js"]);
+  assert.ok(fs.statSync("dist/deputize.mcpb").size > 0);
+});
+
+test("stdio bundle and HTTP expose the same 13 tools and manifest version", async (t) => {
+  const f = await fixture(t);
+  await f.start();
+  const local = await f.connect(true);
+  const remote = await f.connect();
+  const manifest = JSON.parse(read("extension/manifest.json"));
+  const tools = (await remote.client.listTools()).tools;
+  assert.equal(tools.length, 13);
+  assert.deepEqual(tools.map((tool) => tool.name), manifest.tools.map((tool) => tool.name));
+  const localTools = (await local.client.listTools()).tools;
+  assert.match(localTools.find((tool) => tool.name === "sign_in").description, /browser/);
+  assert.match(tools.find((tool) => tool.name === "sign_in").description, /device/);
+  for (const tool of [tools, localTools]) delete tool.find((entry) => entry.name === "sign_in").description;
+  assert.deepEqual(tools, localTools);
+  assert.equal(manifest.version, "1.0.0");
+  const pkg = JSON.parse(read("package.json"));
+  assert.equal(pkg.version, manifest.version);
+  assert.equal(pkg.name, "deputize");
+  assert.equal(manifest.name, pkg.name);
+  const outputDir = path.join(f.home, "unpacked");
+  assert.ok(await unpackExtension({ mcpbPath: "dist/deputize.mcpb", outputDir, silent: true }));
+  assert.deepEqual(JSON.parse(read(path.join(outputDir, "manifest.json"))), manifest);
+  assert.equal(read(path.join(outputDir, manifest.server.entry_point)), read(bundle));
+  assert.deepEqual(manifest.compatibility.platforms, ["linux", "darwin", "win32"]);
+  assert.equal(manifest.user_config.windows_sandbox.default, "elevated");
+  for (const { client, call } of [local, remote]) {
+    assert.equal(client.getServerVersion().version, manifest.version);
+    assert.equal(client.getServerVersion().name, pkg.name);
+    assert.match((await call("check_setup")).text, /stand-in Codex.*Signed in: yes/s);
+    assert.match((await call("list_models")).text, /cobalt/);
+    assert.match((await call("install_codex")).text, /already installed/);
+  }
+  assert.match(remote.client.getInstructions(), /own computer.*list_project_files.*read_project_file.*review_changes.*public repository.*allow_internet/);
+  assert.doesNotMatch(local.client.getInstructions(), /allow_internet/);
+});
+
+test("key check precedes body parsing, wrong attempts are limited independently", async (t) => {
+  const f = await fixture(t);
+  await f.start();
+  const missing = await f.request({ "content-length": "9999999" }, "{");
+  assert.equal(missing.status, 401);
+  assert.equal(missing.headers["www-authenticate"], "Bearer");
+  assert.equal((await f.request({}, ping, "/mcp?key=" + f.key())).status, 401);
+  const wrong = { "x-api-key": "wrong" };
+  for (let i = 0; i < 18; i++) assert.equal((await f.request(wrong)).status, 401);
+  assert.equal((await f.request(wrong)).status, 429);
+  assert.equal((await f.request({ authorization: "Bearer " + f.key() })).status, 200);
+  assert.equal((await f.request(wrong)).status, 429);
+  const { call } = await f.connect();
+  assert.equal((await call("list_tasks")).text, "No tasks yet.");
+});
+
+test("300 correct requests per minute", async (t) => {
+  const f = await fixture(t);
+  await f.start();
+  const headers = { "x-api-key": f.key() };
+  for (let i = 0; i < 300; i++) assert.equal((await f.request(headers, "{")).status, 400);
+  assert.equal((await f.request(headers)).status, 429);
+  assert.equal((await f.request()).status, 401);
+});
+
+test("body limit for fixed and chunked input, bad JSON, routes, disconnect and port conflict", async (t) => {
+  const f = await fixture(t);
+  await f.start();
+  const headers = { "x-api-key": f.key(), host: "example.ts.net" };
+  const mb = " ".repeat(1024 * 1024);
+  for (const body of [mb + "{", [mb, "{"]]) {
+    const result = await f.request(headers, body);
+    assert.equal(result.status, 413);
+    assert.match(result.text, /1 MB/);
+  }
+  assert.equal((await f.request(headers, "{")).status, 400);
+  assert.equal((await f.request(headers, "", "/")).status, 404);
+  for (const method of ["GET", "DELETE"]) assert.equal((await f.request(headers, "", "/mcp", method)).status, 405);
+  const socket = net.connect(f.port, host);
+  await once(socket, "connect");
+  socket.write(`POST /mcp HTTP/1.1\r\nHost: localhost\r\nx-api-key: ${f.key()}\r\nContent-Length: 500\r\n\r\n{`);
+  await delay(20);
+  socket.destroy();
+  assert.equal((await f.request(headers, ping.padEnd(mb.length))).status, 200);
+  assert.match(await f.command(source, ["remote"], 1), /already in use/);
+  assert.equal((await f.request(headers)).status, 200);
+});
+
+test("new-key replaces the private key immediately and tool output is redacted", async (t) => {
+  const f = await fixture(t);
+  await f.start();
+  const old = f.key();
+  assert.match(await f.command(source, ["remote", "new-key"]), /remote-key/);
+  assert.ok(old !== f.key());
+  assert.equal(fs.statSync(f.keyFile).mode & 0o777, 0o600);
+  assert.equal((await f.request({ "x-api-key": old })).status, 401);
+  fs.mkdirSync(path.join(f.projects, "sample"));
+  fs.writeFileSync(path.join(f.projects, "sample", "test.txt"), f.key());
+  for (const stdio of [false, true]) {
+    const { call } = await f.connect(stdio);
+    assert.match((await call("read_project_file", { project: "sample", file: "test.txt" })).text, /redacted/);
+    assert.match((await call("read_project_file", { project: "sample", file: f.key() })).text, /redacted/);
+  }
+});
+
+test("simultaneous device sign-ins reuse the pending code until exit or expiry", async (t) => {
+  const f = await fixture(t);
+  const clock = path.join(f.home, "clock.cjs");
+  fs.writeFileSync(clock, `const now = Date.now;
+    Date.now = () => now() + (require("node:fs").existsSync(process.env.HOME + "/later") ? 16 * 60_000 : 0);`);
+  await f.start(source, ["--require", clock]);
+  const { call } = await f.connect();
+  assert.equal((await call("sign_out")).error, false);
+  const [first, second] = await Promise.all([call("sign_in"), call("sign_in")]);
+  assert.deepEqual(first, second);
+  assert.equal(first.error, false);
+  assert.match(first.text, /https:\/\/auth.openai.com\/codex\/device.*OWN ChatGPT account.*ABCD-EFGHI.*15 minutes.*security settings/);
+  assert.doesNotMatch(first.text, /\x1b/);
+  assert.deepEqual(await call("sign_in"), first);
+  const count = () => read(path.join(f.home, "codex.calls")).match(/login --device-auth/g).length;
+  assert.equal(count(), 1);
+  process.kill(Number(read(path.join(f.home, "children")).trim()));
+  await delay(100);
+  assert.equal((await call("sign_in")).error, false);
+  assert.equal(count(), 2);
+  touch(path.join(f.home, "later"));
+  assert.equal((await call("sign_in")).error, false);
+  assert.equal(count(), 3);
+  const local = await f.connect(true);
+  assert.match((await local.call("sign_in")).text, /https:\/\/auth.openai.com\/browser/);
+  assert.equal(count(), 3);
+});
+
+const instructions = "Write a test file for this project.";
+const taskId = (result) => {
+  assert.equal(result.error, false);
+  return result.text.match(/Started task ([a-f0-9]{8})/)[1];
+};
+
+for (const crossProcess of [false, true]) {
+  test("project lock prevents simultaneous starts " + (crossProcess ? "across stdio and HTTP" : "over HTTP"), async (t) => {
+    const f = await fixture(t);
+    // Pause the first snapshot after its busy check until the other request answers.
+    fs.writeFileSync(path.join(f.bin, "git"), `#!/bin/sh
+if test "$1" = init && mkdir "$HOME/paused" 2>/dev/null; then
+  for i in $(seq 1 250); do
+    test -f "$HOME/resume" && break
+    sleep 0.02
+  done
+fi
+PATH="\${PATH#*:}" exec git "$@"
+`, { mode: 0o755 });
+    await f.start();
+    const first = await f.connect();
+    const second = await f.connect(crossProcess);
+    const args = { project: "shared", instructions };
+    const start = first.call("start_task", args);
+    await waitFor(() => fs.existsSync(path.join(f.home, "paused")));
+    const other = await second.call("start_task", args);
+    touch(path.join(f.home, "resume"));
+    const id = taskId(await start);
+    assert.equal(other.error, true);
+    assert.match(other.text, /starting in shared/);
+    await waitFor(() => fs.existsSync(path.join(f.projects, "shared", "result.txt")));
+    assert.equal(read(path.join(f.home, "codex.calls")).match(/^exec --json/gm).length, 1);
+    assert.match((await second.call("start_task", args)).text, /still running/);
+    assert.match((await second.call("stop_task", { task_id: id })).text, /Stopped/);
+    assert.match((await first.call("task_status", { task_id: id })).text, /stopped/);
+  });
+}
+
+test("dead lock owner is reclaimed and launch restores the key deny rule", async (t) => {
+  const f = await fixture(t);
+  await f.start();
+  const { call } = await f.connect();
+  const lock = path.join(f.data, "tasks", "sample.lock");
+  fs.mkdirSync(lock);
+  touch(path.join(lock, "2147483647-1-stale"));
+  for (const name of ["config.toml", "internet.config.toml"]) touch(path.join(f.data, "codex-home", name));
+  const task_id = taskId(await call("start_task", { project: "sample", instructions, allow_internet: true }));
+  assert.ok(!fs.existsSync(lock));
+  await waitFor(() => fs.existsSync(path.join(f.projects, "sample", "result.txt")));
+  const config = read(path.join(f.home, "launched.toml"));
+  assert.ok(config.includes(JSON.stringify(f.keyFile) + ' = "deny"'));
+  assert.match(config, /\[permissions.deputize-internet\]\nextends = "deputize"/);
+  assert.match(read(path.join(f.home, "launched-internet.toml")), /default_permissions = "deputize-internet"/);
+  assert.equal((await call("stop_task", { task_id })).error, false);
+});
+
+test("tasks survive a restart, report completion and crash, and resume only once", async (t) => {
+  const f = await fixture(t);
+  const server = await f.start();
+  const first = await f.connect();
+  const task_id = taskId(await first.call("start_task", { project: "running", instructions }));
+  const crashed = taskId(await first.call("start_task", { project: "crashed", instructions }));
+  const project = path.join(f.projects, "running");
+  const other = path.join(f.projects, "crashed");
+  await waitFor(() => fs.existsSync(path.join(project, "result.txt")) && fs.existsSync(path.join(other, "result.txt")));
+  server.kill("SIGKILL");
+  await once(server, "exit");
+  touch(path.join(other, "crash"));
+  const restarted = await f.start(bundle);
+  const second = await f.connect();
+  assert.match((await second.call("task_status", { task_id })).text, /running for/i);
+  const waiting = http.request({
+    host, port: f.port, method: "POST", path: "/mcp",
+    headers: { "x-api-key": f.key(), accept: "application/json, text/event-stream", "content-type": "application/json" },
+  });
+  waiting.end(JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "task_status", arguments: { task_id, wait_seconds: 1 } },
+  }));
+  await once(waiting, "finish");
+  await delay(100);
+  const disconnected = once(waiting, "error");
+  waiting.destroy();
+  assert.equal((await disconnected)[0].code, "ECONNRESET");
+  await delay(1100);
+  await waitFor(async () => (await second.call("task_status", { task_id: crashed })).text.includes(": crashed"));
+  touch(path.join(project, "finish"));
+  assert.match((await second.call("task_status", { task_id, wait_seconds: 3 })).text, /finished.*All done/s);
+  restarted.kill();
+  await once(restarted, "exit");
+  await f.start();
+  const { call } = await f.connect();
+  assert.match((await call("task_status", { task_id })).text, /finished/);
+  assert.match((await call("review_changes", { task_id })).text, /result.txt/);
+  assert.match((await call("list_project_files", { project: "running" })).text, /result.txt/);
+  fs.unlinkSync(path.join(project, "finish"));
+  const resume = () => call("continue_task", { task_id, message: "Continue" });
+  const results = await Promise.all([resume(), resume()]);
+  assert.equal(results.filter((r) => !r.error).length, 1);
+  await waitFor(() => read(path.join(project, "result.txt")) === "Continue");
+  assert.equal(read(path.join(f.home, "codex.calls")).match(/resume demo-thread/g).length, 1);
+  assert.match((await call("task_status", { task_id })).text, /run 2 .*: running/);
+  await call("stop_task", { task_id });
+});
+
+test("CLI rejects unknown arguments and setup from source before making changes", async (t) => {
+  const f = await fixture(t);
+  for (const args of [["other"], ["remote", "foo"], ["remote", "setup", "extra"]]) {
+    assert.match(await f.command(source, args, 1), /Usage/);
+  }
+  assert.match(await f.command(source, ["remote", "setup"], 1), /npm run build/);
+  assert.ok(!fs.existsSync(f.data));
+});
+
+test("Linux setup twice preserves the key and installs a working bundle with spaces and percent signs", async (t) => {
+  const f = await fixture(t);
+  const setup = () => f.command(bundle, ["remote", "setup"]);
+  const output = await setup();
+  assert.match(output, /remote-key.*loginctl enable-linger.*Tailscale.*sign in.*tailscale funnel --bg .*Claude.*\/mcp.*x-api-key/s);
+  assert.match(output, /^1\. .*\n2\. .*\n3\. .*sudo tailscale.*\n4\. .*x-api-key/);
+  assert.ok(output.includes("funnel --bg " + f.port));
+  const key = f.key();
+  assert.ok(/^[\w-]{43}$/.test(key));
+  assert.equal(Buffer.from(key, "base64url").length, 32);
+  assert.equal(fs.statSync(f.keyFile).mode & 0o777, 0o600);
+  const installed = path.join(f.data, "deputize.mjs");
+  touch(installed);
+  fs.chmodSync(f.data, 0o755);
+  await setup();
+  assert.equal(fs.statSync(f.data).mode & 0o777, 0o700);
+  assert.ok(f.key() === key);
+  assert.equal(read(installed), read(bundle));
+  const unit = read(path.join(f.config, "systemd", "user", "deputize.service"));
+  const escaped = (value) => JSON.stringify(value).replaceAll("%", "%%");
+  assert.ok(unit.includes(`ExecStart=${escaped(process.execPath)} ${escaped(installed)} remote`));
+  for (const variable of ["DEPUTIZE_PROJECTS=" + f.projects, "DEPUTIZE_HOME=" + f.data, "DEPUTIZE_PORT=" + f.port]) {
+    assert.ok(unit.includes("Environment=" + escaped(variable)));
+  }
+  assert.ok(unit.includes(escaped(f.bin).slice(1, -1)));
+  assert.ok(unit.includes("Environment=" + escaped("DEPUTIZE_CODEX_BINARY=" + path.join(f.bin, "codex"))));
+  assert.match(unit, /Environment="PATH=.*\/usr\/bin/);
+  assert.match(unit, /^KillMode=process$/m);
+  assert.ok(!unit.includes(key));
+  assert.equal(read(path.join(f.home, "systemctl.calls")),
+    "--user daemon-reload\n--user enable deputize.service\n--user restart deputize.service\n".repeat(2));
+  assert.equal((await f.request({ "x-api-key": key })).status, 200);
+});
+
+test("--help and --version describe the bundled command without creating files", async (t) => {
+  const f = await fixture(t);
+  const help = await f.command(bundle, ["--help"]);
+  assert.match(help, /Deputize.*node dist\/deputize\.mjs.*stdio.*remote setup.*remote new-key.*--version/is);
+  assert.equal((await f.command(bundle, ["--version"])).trim(), JSON.parse(read("package.json")).version);
+  assert.ok(!fs.existsSync(f.data));
+});
+
+test("remote without a key exits with the setup command", async (t) => {
+  const f = await fixture(t);
+  assert.match(await f.command(bundle, ["remote"], 1), /node dist\/deputize\.mjs remote setup/);
+  assert.ok(!fs.existsSync(f.keyFile));
+});

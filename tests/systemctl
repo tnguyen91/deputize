@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+echo "$*" >> "$HOME/systemctl.calls"
+if test "$2" = restart; then
+  if test -f "$HOME/service.pid"; then kill "$(cat "$HOME/service.pid")"; fi
+  node "$DEPUTIZE_HOME/deputize.mjs" remote </dev/null >> "$HOME/service.log" 2>&1 &
+  echo $! > "$HOME/service.pid"
+fi
