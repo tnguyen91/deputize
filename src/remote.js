@@ -8,6 +8,20 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
+const unit = "deputize.service";
+const unitFolder = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "systemd", "user");
+const unitFile = path.join(unitFolder, unit);
+// The shell always has a PATH, so the installed one wins. Only the service gets it: setup itself must not search it.
+let servicePath = process.env.PATH || "";
+// This runs before anything reads the settings, here or in server.js.
+if (process.platform === "linux" && process.argv.slice(2).join(" ") === "remote setup" && fs.existsSync(unitFile)) {
+  for (const [, setting] of fs.readFileSync(unitFile, "utf8").matchAll(/^Environment=("(?:DEPUTIZE_\w+|PATH)=.*")$/gm)) {
+    const [, name, value] = JSON.parse(setting.replaceAll("%%", "%")).match(/^(\w+)=(.*)$/s);
+    if (name === "PATH") servicePath = value;
+    else process.env[name] ??= value;
+  }
+}
+
 export const deputizeHome = path.resolve(process.env.DEPUTIZE_HOME || path.join(os.homedir(), ".deputize"));
 export const keyFile = path.join(deputizeHome, "remote-key");
 const host = "127.0.0.1";
@@ -150,18 +164,17 @@ function probe() {
 async function installService(projectsRoot) {
   const bundle = path.join(deputizeHome, "deputize.mjs");
   writeAtomic(bundle, fs.readFileSync(process.argv[1]));
-  const config = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
-  const folder = path.join(config, "systemd", "user");
-  fs.mkdirSync(folder, { recursive: true });
+  fs.mkdirSync(unitFolder, { recursive: true });
   const environment = {
     DEPUTIZE_PROJECTS: projectsRoot, DEPUTIZE_HOME: deputizeHome, DEPUTIZE_PORT: port,
     ...(process.env.DEPUTIZE_CODEX_BINARY && { DEPUTIZE_CODEX_BINARY: process.env.DEPUTIZE_CODEX_BINARY }),
-    PATH: [path.dirname(process.execPath), process.env.PATH, "/usr/local/bin", "/usr/bin", "/bin"].filter(Boolean).join(":"),
+    // Without the Set, the installed PATH would grow with every setup.
+    PATH: [...new Set([path.dirname(process.execPath), ...servicePath.split(":"), "/usr/local/bin", "/usr/bin", "/bin"])]
+      .filter(Boolean).join(":"),
   };
   const quote = (value) => JSON.stringify(value).replaceAll("%", "%%");
   const argument = (value) => quote(value).replaceAll("$", () => "$$");
-  const unit = "deputize.service";
-  writeAtomic(path.join(folder, unit), `[Unit]
+  writeAtomic(unitFile, `[Unit]
 Description=Deputize
 
 [Service]

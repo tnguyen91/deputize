@@ -27,7 +27,7 @@ Keep your computer on, awake and online. Linux setup requires systemd user servi
    npm run build
    ```
 
-2. Run the setup command. It prints the key file’s location, normally `~/.deputize/remote-key`. Repeating setup keeps your key.
+2. Run the setup command. It prints the key file’s location, normally `~/.deputize/remote-key`. Repeating setup keeps your key and, on Linux, the [settings](#settings) of the installed service.
 
    ```sh
    node dist/deputize.mjs remote setup
@@ -98,6 +98,8 @@ Each model call sends the whole conversation again, so long tasks cost far more 
 
 Set environment variables before setup or starting the server. Use absolute paths. Use the same settings when replacing the key.
 
+On Linux, repeating setup keeps the installed service’s settings. A variable you set replaces its old value, and an empty one, such as `DEPUTIZE_CODEX_BINARY=`, restores the default. The service also keeps the `PATH` from the first setup. To record a new `PATH`, delete `~/.config/systemd/user/deputize.service` (under `XDG_CONFIG_HOME` if set) and run setup with all your settings.
+
 | Variable | Default | Use |
 | --- | --- | --- |
 | `DEPUTIZE_HOME` | `~/.deputize` | Private data, key, installation, profile, task logs and snapshots. Keep outside projects. |
@@ -129,7 +131,7 @@ Only one task can run per project at a time. Status calls can wait up to 150 sec
 
 ## Updating
 
-Stop active tasks. Get the updated source and run `npm ci` and `npm run build` again. On Linux, rerun `node dist/deputize.mjs remote setup` to refresh the service. On macOS or Windows restart `node dist/deputize.mjs remote`.
+Stop active tasks. Get the updated source and run `npm ci` and `npm run build` again. On Linux, rerun `node dist/deputize.mjs remote setup` to refresh the service. It keeps its settings. On macOS or Windows restart `node dist/deputize.mjs remote`.
 
 Ask Claude to run `check_setup`. If the private CLI version differs from the one Deputize needs, call `install_codex` before starting tasks. Deputize leaves `DEPUTIZE_CODEX_BINARY` overrides alone.
 
