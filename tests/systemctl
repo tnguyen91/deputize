@@ -1,8 +1,23 @@
-#!/bin/sh
-set -eu
-echo "$*" >> "$HOME/systemctl.calls"
-if test "$2" = restart; then
-  if test -f "$HOME/service.pid"; then kill "$(cat "$HOME/service.pid")"; fi
-  node "$DEPUTIZE_HOME/deputize.mjs" remote </dev/null >> "$HOME/service.log" 2>&1 &
-  echo $! > "$HOME/service.pid"
-fi
+#!/usr/bin/env node
+// Like systemd, starts the service with only the settings in its file.
+const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const { HOME, XDG_CONFIG_HOME } = process.env;
+fs.appendFileSync(HOME + "/systemctl.calls", process.argv.slice(2).join(" ") + "\n");
+if (process.argv[3] === "restart") {
+  const pidFile = HOME + "/service.pid";
+  if (fs.existsSync(pidFile)) process.kill(Number(fs.readFileSync(pidFile, "utf8")));
+  const unit = fs.readFileSync(XDG_CONFIG_HOME + "/systemd/user/deputize.service", "utf8");
+  const value = (text) => JSON.parse(text).replaceAll("%%", "%");
+  const env = { HOME };
+  for (const [, setting] of unit.matchAll(/^Environment=(".*")$/gm)) {
+    const [name, ...rest] = value(setting).split("=");
+    env[name] = rest.join("=");
+  }
+  const [program, ...args] = unit.match(/^ExecStart=(.*)$/m)[1].match(/"(?:[^"\\]|\\.)*"|\S+/g)
+    .map((part) => (part.startsWith('"') ? value(part).replaceAll("$$", "$") : part));
+  const log = fs.openSync(HOME + "/service.log", "a");
+  const child = spawn(program, args, { env, detached: true, stdio: ["ignore", log, log] });
+  child.unref();
+  fs.writeFileSync(pidFile, String(child.pid));
+}

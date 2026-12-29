@@ -143,5 +143,5 @@ export async function fixture(t, { installed = true } = {}) {
     });
   }
 
-  return { home, data, projects, config, bin, port, keyFile, key, command, start, connect, request };
+  return { env, home, data, projects, config, bin, port, keyFile, key, command, start, connect, request };
 }

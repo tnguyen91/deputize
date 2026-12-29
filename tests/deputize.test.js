@@ -385,6 +385,42 @@ test("Linux setup twice preserves the key and installs a working bundle with spa
   assert.equal((await f.request({ "x-api-key": key })).status, 200);
 });
 
+test("setup again keeps the installed settings unless new ones are given", async (t) => {
+  const f = await fixture(t);
+  const unit = path.join(f.config, "systemd", "user", "deputize.service");
+  const setting = (name) => {
+    const line = read(unit).split("\n").find((text) => text.startsWith(`Environment="${name}=`));
+    return line && JSON.parse(line.slice("Environment=".length)).replaceAll("%%", "%").slice(name.length + 1);
+  };
+  const setup = () => f.command(bundle, ["remote", "setup"]);
+  const names = ["DEPUTIZE_PROJECTS", "DEPUTIZE_HOME", "DEPUTIZE_PORT", "DEPUTIZE_CODEX_BINARY", "PATH"];
+  const settings = () => Object.fromEntries(names.map((name) => [name, setting(name)]));
+  f.env.DEPUTIZE_PROJECTS = path.join(f.home, `odd "projects" 100% $HOME back\\slash`);
+  await setup();
+  const first = settings();
+  assert.equal(first.DEPUTIZE_PROJECTS, f.env.DEPUTIZE_PROJECTS);
+  const key = f.key();
+
+  // A later shell knows none of the settings, and its PATH holds a folder that will be gone tomorrow.
+  const original = { ...f.env };
+  for (const name of names.slice(0, 4)) delete f.env[name];
+  f.env.PATH = path.join(f.home, "temporary session") + ":" + f.env.PATH;
+  const output = await setup();
+  assert.deepEqual(settings(), first);
+  assert.ok(output.includes("funnel --bg " + f.port), output);
+  assert.ok(output.includes(f.keyFile), output);
+  assert.equal(f.key(), key);
+  assert.ok(!fs.existsSync(path.join(f.home, ".deputize")));
+  assert.equal((await f.request({ "x-api-key": key })).status, 200);
+
+  // A setting that is given wins, and the others stay.
+  const moved = path.join(f.home, "moved projects");
+  f.env.DEPUTIZE_PROJECTS = moved;
+  await setup();
+  assert.deepEqual(settings(), { ...first, DEPUTIZE_PROJECTS: moved });
+  Object.assign(f.env, original);
+});
+
 test("--help and --version describe the bundled command without creating files", async (t) => {
   const f = await fixture(t);
   const help = await f.command(bundle, ["--help"]);
