@@ -1,5 +1,4 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
@@ -19,6 +18,14 @@ export const host = "127.0.0.1";
 export const read = (file) => fs.readFileSync(file, "utf8");
 export const touch = (file) => fs.writeFileSync(file, "");
 export const ping = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" });
+
+export async function freePort() {
+  const listener = net.createServer().listen(0, host);
+  await once(listener, "listening");
+  const { port } = listener.address();
+  await new Promise((resolve) => listener.close(resolve));
+  return port;
+}
 
 export async function waitFor(check) {
   for (let i = 0; i < 250; i++) {
@@ -40,10 +47,7 @@ export async function fixture(t, { installed = true } = {}) {
     fs.copyFileSync(path.join("tests", name), file);
     fs.chmodSync(file, 0o755);
   }
-  const listener = net.createServer().listen(0, host);
-  await once(listener, "listening");
-  const port = listener.address().port;
-  await new Promise((resolve) => listener.close(resolve));
+  const port = await freePort();
   const env = {
     HOME: home, DEPUTIZE_HOME: data, DEPUTIZE_PROJECTS: projects, XDG_CONFIG_HOME: config,
     DEPUTIZE_CODEX_BINARY: path.join(bin, "codex"), DEPUTIZE_PORT: String(port), PATH: bin + ":" + process.env.PATH,
@@ -91,9 +95,9 @@ export async function fixture(t, { installed = true } = {}) {
     return result.stdout + result.stderr;
   }
 
-  async function start(entry = source, nodeArgs = []) {
+  async function start(entry = source, nodeArgs = [], onPort = port) {
     if (!fs.existsSync(keyFile)) await command(source, ["remote", "new-key"]);
-    const child = spawn(process.execPath, [...nodeArgs, entry, "remote"], { env });
+    const child = spawn(process.execPath, [...nodeArgs, entry, "remote"], { env: { ...env, DEPUTIZE_PORT: String(onPort) } });
     servers.push(child);
     child.stdout.on("data", capture);
     child.stderr.on("data", capture);
@@ -101,13 +105,10 @@ export async function fixture(t, { installed = true } = {}) {
     return child;
   }
 
-  async function connect(stdio = false) {
-    const transport = stdio
-      ? new StdioClientTransport({ command: process.execPath, args: [bundle], env, stderr: "pipe" })
-      : new StreamableHTTPClientTransport(new URL(`http://${host}:${port}/mcp`), {
-        requestInit: { headers: { "x-api-key": key() } },
-      });
-    if (stdio) transport.stderr.on("data", capture);
+  async function connect(onPort = port) {
+    const transport = new StreamableHTTPClientTransport(new URL(`http://${host}:${onPort}/mcp`), {
+      requestInit: { headers: { "x-api-key": key() } },
+    });
     const client = new Client({ name: "deputize-tests", version: "1" });
     clients.push(client);
     await client.connect(transport);

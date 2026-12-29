@@ -1,6 +1,6 @@
 # Deputize
 
-Deputize lets Claude hand coding work to another model and check the result. You ask from any Claude that supports custom connectors. The Codex CLI does the work on your own computer, with your own ChatGPT plan.
+Deputize lets Claude hand coding work to another model and check the result. You ask from any Claude that supports custom connectors, on the web, desktop or phone. The Codex CLI does the work on your own computer, with your own ChatGPT plan.
 
 **Example** — Ask Claude, “In my calendar project, fix the date parser so it rejects blank input. Add a regression test, run it and show me the diff.” Claude gets a task ID, checks the command exit codes and can show you the parser and test changes.
 
@@ -12,18 +12,9 @@ Use one copy per person, on a computer you control. [OpenAI’s sign-in terms](h
 
 ## Before you start
 
-You need Claude, a ChatGPT plan with Codex access, Git and Node.js 18.19 or newer with npm. Choose how Claude will connect.
+You need Claude, a ChatGPT plan with Codex access, Git and Node.js 18.19 or newer with npm. To let Claude reach your computer, you also need a Tailscale account.
 
-## Only on this computer
-
-1. [Download `deputize.mcpb`](https://github.com/tnguyen91/deputize/releases/latest/download/deputize.mcpb) from the latest release.
-2. Create a dedicated projects folder, for example `~/deputize-projects`. Keep private files and `~/.deputize` outside it.
-3. In Claude Desktop, open **Settings → Desktop app → Extensions → Manage**, or **Settings → Extensions**. Drag `deputize.mcpb` onto the page. Review it, select **Install** and choose your projects folder. On Windows, keep the sandbox set to `elevated`. See [Claude’s local installation instructions](https://claude.com/docs/connectors/custom/add-unlisted.md).
-4. Ask Claude to call `check_setup`, then `install_codex` if needed, then `sign_in`. Sign in yourself in the browser on this computer. Ask Claude to call `check_setup` again.
-
-Claude Desktop starts the server over standard input and output (stdio). This path needs no public address, connector key or Tailscale.
-
-## Everywhere
+## Set up
 
 Keep your computer on, awake and online. Linux setup requires systemd user services.
 
@@ -78,7 +69,7 @@ Git takes a snapshot before the first run. `review_changes` compares that snapsh
 | `check_setup` | Checks installation, sign-in, Git and folders. Shows the default model when available. |
 | `list_models` | Lists available models and efforts and marks the default. |
 | `install_codex` | Installs or updates the private Codex CLI with npm when no tasks are running. |
-| `sign_in` | Opens a local browser or returns a device link and one-time code. |
+| `sign_in` | Returns a device link and one-time code. |
 | `sign_out` | Removes the sign-in used by Deputize. |
 | `start_task` | Starts work in a project and returns a task ID. |
 | `task_status` | Reports progress, commands, exit codes and the model’s response. |
@@ -93,15 +84,15 @@ Without a model, Deputize picks the first visible entry from `codex debug models
 
 ## Settings
 
-Set environment variables before setup or starting the server. Use absolute paths. Use the same settings when replacing the key. If you use both paths, match `DEPUTIZE_PROJECTS` to **Projects folder** in the extension.
+Set environment variables before setup or starting the server. Use absolute paths. Use the same settings when replacing the key.
 
 | Variable | Default | Use |
 | --- | --- | --- |
 | `DEPUTIZE_HOME` | `~/.deputize` | Private data, key, installation, profile, task logs and snapshots. Keep outside projects. |
-| `DEPUTIZE_PROJECTS` | `~/deputize-projects` | Parent folder for projects. The extension asks you to select it. |
+| `DEPUTIZE_PROJECTS` | `~/deputize-projects` | Parent folder for projects. Keep private files outside it. |
 | `DEPUTIZE_PORT` | `8787` | HTTP port on `127.0.0.1`. |
 | `DEPUTIZE_CODEX_BINARY` | Private installation | Path to a compatible Codex executable. |
-| `DEPUTIZE_WINDOWS_SANDBOX` | `elevated` | **Windows sandbox** in the extension. Try `unelevated` only if the sandbox fails to start. |
+| `DEPUTIZE_WINDOWS_SANDBOX` | `elevated` | Windows only. Try `unelevated` only if the sandbox fails to start. |
 
 ## Replace the key or turn it off
 
@@ -111,14 +102,13 @@ Running tasks can continue after shutdown. Use `stop_task` first to stop them.
 
 - Turn off public access with `sudo tailscale funnel --bg 8787 off`. Omit `sudo` on Windows and on macOS with the Tailscale app. See [Funnel commands](https://tailscale.com/docs/reference/tailscale-cli/funnel).
 - On Linux run `systemctl --user disable --now deputize.service`. On macOS or Windows press Ctrl+C in the server terminal.
-- For local use, disable the extension in Claude Desktop.
 
 ## Troubleshooting
 
 - **Can’t connect?** Check `tailscale funnel status` and the `/mcp` suffix. New DNS records can take ten minutes. On Linux check `systemctl --user status deputize.service`.
 - **401 or 429?** Check the `x-api-key` header and key file. For 429 wait a minute before retrying.
 - **Port in use?** Stop the other listener or set `DEPUTIZE_PORT` before setup. Use that port in the foreground command’s environment and both Funnel commands.
-- **Wrong project folder?** Ask Claude to run `check_setup`. Correct `DEPUTIZE_PROJECTS` and rerun setup or change the extension’s folder.
+- **Wrong project folder?** Ask Claude to run `check_setup`. Correct `DEPUTIZE_PROJECTS` and rerun setup.
 - **Missing diff?** Install Git before starting a new task. A missing initial snapshot cannot be recreated.
 
 ## Limits
@@ -127,21 +117,19 @@ Only one task can run per project at a time. Status calls can wait up to 45 seco
 
 ## Updating
 
-Stop active tasks. For Claude Desktop, [download the latest `deputize.mcpb`](https://github.com/tnguyen91/deputize/releases/latest/download/deputize.mcpb) and install it again.
-
-For the connector, get the updated source and run `npm ci` and `npm run build` again. On Linux, rerun `node dist/deputize.mjs remote setup` to refresh the service. On macOS or Windows restart `node dist/deputize.mjs remote`. Update both copies if you use both. They write the same profile.
+Stop active tasks. Get the updated source and run `npm ci` and `npm run build` again. On Linux, rerun `node dist/deputize.mjs remote setup` to refresh the service. On macOS or Windows restart `node dist/deputize.mjs remote`.
 
 Ask Claude to run `check_setup`. If the private CLI version differs from the one Deputize needs, call `install_codex` before starting tasks. Deputize leaves `DEPUTIZE_CODEX_BINARY` overrides alone.
 
 ## Uninstalling
 
-Stop tasks and call `sign_out` before disconnecting. Turn off public access and the server as above. Remove the connector and extension from Claude. On Linux delete `~/.config/systemd/user/deputize.service` (under `XDG_CONFIG_HOME` if set) and run `systemctl --user daemon-reload`.
+Stop tasks and call `sign_out` before disconnecting. Turn off public access and the server as above. Remove the connector from Claude. On Linux delete `~/.config/systemd/user/deputize.service` (under `XDG_CONFIG_HOME` if set) and run `systemctl --user daemon-reload`.
 
 The source folder, `~/.deputize` and `~/deputize-projects` remain, or the custom folders you chose. Remove the source and private data folder if no longer needed. The private folder contains the key, local installation, prompts, logs and snapshots. Keep your projects unless you mean to delete your work.
 
 ## Development
 
-Run `npm ci`, `npm test` and `npm run build`. Tests need Linux, Git and localhost sockets. They use stand-ins for Codex and systemd. The build uses esbuild and MCPB. Run `node dist/deputize.mjs --help` for commands and `node dist/deputize.mjs --version` for the bundle’s version.
+Run `npm ci`, `npm test` and `npm run build`. Tests need Linux, Git and localhost sockets. They use stand-ins for Codex and systemd. The build uses esbuild. Run `node dist/deputize.mjs --help` for commands and `node dist/deputize.mjs --version` for the bundle’s version.
 
 ## License
 

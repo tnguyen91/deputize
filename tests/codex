@@ -14,11 +14,6 @@ case "$*" in
     printf '\n2. Enter this one-time code \033[90m(expires in 15 minutes)\033[0m\n   \033[94mABCD-EFGHI\033[0m'
     exec sleep 30
     ;;
-  login)
-    echo $$ >> "$HOME/children"
-    echo "https://auth.openai.com/browser"
-    exec sleep 30
-    ;;
   logout) touch "$HOME/signed-out" ;;
   "debug models")
     if test -f "$HOME/models"; then cat "$HOME/models"; exit 0; fi

@@ -4,7 +4,7 @@ Use [GitHub private vulnerability reporting](https://github.com/tnguyen91/deputi
 Include the version, operating system, steps to reproduce and impact.
 Keep reports private. Remove keys, sign-in codes, tokens and personal files.
 
-In scope are the MCP server, extension, installer, key checks, sandbox configuration,
+In scope are the MCP server, installer, key checks, sandbox configuration,
 project boundaries and disclosure of private data through tools, logs or snapshots.
 
 Anyone with the connector key can use all tools. They can read project files, run

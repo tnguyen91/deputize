@@ -8,7 +8,6 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
-// The packaged Claude app gets a private copy of AppData that Codex cannot see.
 export const deputizeHome = path.resolve(process.env.DEPUTIZE_HOME || path.join(os.homedir(), ".deputize"));
 export const keyFile = path.join(deputizeHome, "remote-key");
 const host = "127.0.0.1";

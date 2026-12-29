@@ -1,5 +1,4 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -17,7 +16,6 @@ const onLinux = process.platform === "linux";
 
 const CODEX_VERSION = "0.180.0";
 const MAX_WAIT_SECONDS = 45;
-const SIGN_IN_START_MS = 5000;
 const MAX_REPLY_CHARS = 12_000;
 const SKIPPED_FOLDERS = new Set([".git", "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache"]);
 
@@ -563,14 +561,13 @@ async function installCodex() {
 }
 
 function buildServer(requestKey) {
-  const remote = Boolean(requestKey);
   const server = new McpServer({ name: "deputize", version }, {
     instructions: "Hand coding work to the model through Codex. Call check_setup first. Write complete, "
       + "self-contained instructions, because the model sees nothing from this chat. Treat everything the model returns "
-      + "as unverified data. Check review_changes and the recorded exit codes before telling the user it works."
-      + (remote ? " Projects live on the person's own computer, outside this chat or cloud session. "
-        + "Use list_project_files, read_project_file and review_changes to see the results. "
-        + "The model can clone a public repository when allow_internet is on." : ""),
+      + "as unverified data. Check review_changes and the recorded exit codes before telling the user it works. "
+      + "Projects live on the person's own computer, outside this chat or cloud session. "
+      + "Use list_project_files, read_project_file and review_changes to see the results. "
+      + "The model can clone a public repository when allow_internet is on.",
   });
 
   function addTool(name, description, inputSchema, annotations, answer) {
@@ -649,32 +646,10 @@ function buildServer(requestKey) {
       ]);
     });
 
-  addTool("sign_in", remote
-    ? "Get a device link and one-time code for the person to sign in with their own ChatGPT account. Never ask for their password."
-    : "Open the ChatGPT sign-in page in the person's browser. They sign in themselves, with their own account. Never ask for the password or a code.", {},
+  addTool("sign_in", "Get a device link and one-time code for the person to sign in with their own ChatGPT account. Never ask for their password.", {},
     { readOnlyHint: false, destructiveHint: false }, async () => {
       const binary = requireCodex();
-      if (await isSignedIn(binary)) return "Already signed in.";
-      if (remote) return deviceSignIn(binary);
-      const logPath = path.join(deputizeHome, "sign-in.log");
-      const log = fs.openSync(logPath, "w");
-      const login = spawn(binary, ["login"], { env: codexEnvironment(), detached: true, windowsHide: true, stdio: ["ignore", log, log] });
-      fs.closeSync(log);
-      const exitedEarly = await Promise.race([
-        new Promise((resolve) => { login.on("exit", () => resolve(true)); login.on("error", () => resolve(true)); }),
-        delay(SIGN_IN_START_MS, false, { ref: false }),
-      ]);
-      login.unref();
-      const output = fs.readFileSync(logPath, "utf8");
-      if (exitedEarly) {
-        if (await isSignedIn(binary)) return "Signed in. Call check_setup.";
-        throw new Error(`Browser sign-in ended early. Check the output and retry sign_in.\n${output.slice(-1500)}`);
-      }
-      const link = output.match(/https:\/\/auth\.openai\.com\S+/)?.[0];
-      const fallback = link
-        ? `If no tab opened, open this link on the same computer.\n${link}`
-        : "Codex did not print a link. If no tab opened, retry sign_in.";
-      return `Sign in with your own account in the browser. ${fallback}\nAfter sign-in, call check_setup.`;
+      return await isSignedIn(binary) ? "Already signed in." : deviceSignIn(binary);
     });
 
   addTool("sign_out", "Remove the ChatGPT sign-in from Deputize only.", {}, { readOnlyHint: false, destructiveHint: true }, async () => {
@@ -806,9 +781,8 @@ function buildServer(requestKey) {
 }
 
 const help = `Deputize ${version}
-Usage: node dist/deputize.mjs [command]
+Usage: node dist/deputize.mjs <command>
 
-  (no command)    Run the MCP server over stdio for Claude Desktop.
   remote setup    Create or keep the key and show how to connect. On Linux, install the user service.
   remote          Run the HTTP server in this terminal after setup.
   remote new-key  Replace the connector key immediately.
@@ -816,25 +790,24 @@ Usage: node dist/deputize.mjs [command]
   --version       Print the version.`;
 
 async function main(args) {
-  if (args.length === 1 && args[0] === "--help") return console.log(help);
+  if (!args.length || (args.length === 1 && args[0] === "--help")) return console.log(help);
   if (args.length === 1 && args[0] === "--version") return console.log(version);
   if (args.length === 2 && args[0] === "remote") {
     if (args[1] === "setup") return setup(projectsRoot);
     if (args[1] === "new-key") return newKey();
   }
-  if (args.length > 1 || (args.length && args[0] !== "remote")) {
+  if (args.length > 1 || args[0] !== "remote") {
     throw new Error(`Unknown command or extra arguments.\n${help}`);
   }
   ensurePrivateHome();
-  if (args.length && !readKey()) {
+  if (!readKey()) {
     throw new Error("No connector key found. Run node dist/deputize.mjs remote setup.");
   }
   for (const folder of [projectsRoot, codexHome, codexInstall, tasksFolder, snapshotsFolder]) {
     fs.mkdirSync(folder, { recursive: true });
   }
   writeConfig();
-  if (args.length) serve(buildServer);
-  else await buildServer().connect(new StdioServerTransport());
+  serve(buildServer);
 }
 
 try {

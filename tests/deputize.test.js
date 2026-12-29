@@ -1,5 +1,4 @@
-import { unpackExtension } from "@anthropic-ai/mcpb";
-import { bundle, source, host, read, touch, ping, fixture, waitFor } from "./fixture.js";
+import { bundle, source, host, read, touch, ping, fixture, freePort, waitFor } from "./fixture.js";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
@@ -12,51 +11,31 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
-before(async () => {
-  await run(process.execPath, ["build.js"]);
-  assert.ok(fs.statSync("dist/deputize.mcpb").size > 0);
+before(() => run(process.execPath, ["build.js"]));
+
+const toolNames = [
+  "check_setup", "list_models", "install_codex", "sign_in", "sign_out", "start_task", "task_status",
+  "continue_task", "stop_task", "list_tasks", "review_changes", "list_project_files", "read_project_file",
+];
+
+test("bundle exposes the 13 tools, its version and instructions", async (t) => {
+  const f = await fixture(t);
+  await f.start(bundle);
+  const { client, call } = await f.connect();
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map((tool) => tool.name), toolNames);
+  assert.match(tools.find((tool) => tool.name === "sign_in").description, /device/);
+  const pkg = JSON.parse(read("package.json"));
+  assert.equal(client.getServerVersion().version, pkg.version);
+  assert.equal(client.getServerVersion().name, pkg.name);
+  assert.match((await call("check_setup")).text, /stand-in Codex.*Signed in: yes/s);
+  assert.match((await call("list_models")).text, /cobalt/);
+  assert.match((await call("install_codex")).text, /already installed/);
+  assert.match(client.getInstructions(), /own computer.*list_project_files.*read_project_file.*review_changes.*public repository.*allow_internet/);
 });
 
-test("stdio bundle and HTTP expose the same 13 tools and manifest version", async (t) => {
-  const f = await fixture(t);
-  await f.start();
-  const local = await f.connect(true);
-  const remote = await f.connect();
-  const manifest = JSON.parse(read("extension/manifest.json"));
-  const tools = (await remote.client.listTools()).tools;
-  assert.equal(tools.length, 13);
-  assert.deepEqual(tools.map((tool) => tool.name), manifest.tools.map((tool) => tool.name));
-  const localTools = (await local.client.listTools()).tools;
-  assert.match(localTools.find((tool) => tool.name === "sign_in").description, /browser/);
-  assert.match(tools.find((tool) => tool.name === "sign_in").description, /device/);
-  for (const tool of [tools, localTools]) delete tool.find((entry) => entry.name === "sign_in").description;
-  assert.deepEqual(tools, localTools);
-  assert.equal(manifest.version, "1.0.0");
-  const pkg = JSON.parse(read("package.json"));
-  assert.equal(pkg.version, manifest.version);
-  assert.equal(pkg.name, "deputize");
-  assert.equal(manifest.name, pkg.name);
-  const outputDir = path.join(f.home, "unpacked");
-  assert.ok(await unpackExtension({ mcpbPath: "dist/deputize.mcpb", outputDir, silent: true }));
-  assert.deepEqual(JSON.parse(read(path.join(outputDir, "manifest.json"))), manifest);
-  assert.equal(read(path.join(outputDir, manifest.server.entry_point)), read(bundle));
-  assert.equal(read(path.join(outputDir, "LICENSE")), read("LICENSE"));
-  const notices = read(path.join(outputDir, "THIRD-PARTY-LICENSES.txt"));
-  // esbuild marks each bundled file with a path comment.
-  const libraries = new Set(read(bundle).match(/(?<=^\/\/ )(?:.*\/)?node_modules\/(?:@[^/]+\/)?[^/]+/gm));
-  assert.ok(libraries.size > 1);
-  for (const folder of libraries) assert.ok(notices.includes(read(path.join(folder, "LICENSE"))), folder);
-  assert.deepEqual(manifest.compatibility.platforms, ["linux", "darwin", "win32"]);
-  assert.equal(manifest.user_config.windows_sandbox.default, "elevated");
-  for (const { client, call } of [local, remote]) {
-    assert.equal(client.getServerVersion().version, manifest.version);
-    assert.equal(client.getServerVersion().name, pkg.name);
-    assert.match((await call("check_setup")).text, /stand-in Codex.*Signed in: yes/s);
-    assert.match((await call("list_models")).text, /cobalt/);
-    assert.match((await call("install_codex")).text, /already installed/);
-  }
-  assert.match(remote.client.getInstructions(), /own computer.*list_project_files.*read_project_file.*review_changes.*public repository.*allow_internet/);
-  assert.doesNotMatch(local.client.getInstructions(), /allow_internet/);
+test("README lists every tool", () => {
+  assert.deepEqual(read("README.md").match(/(?<=^\| `)[a-z_]+(?=` \|)/gm), toolNames);
 });
 
 test("key check precedes body parsing, wrong attempts are limited independently", async (t) => {
@@ -117,11 +96,9 @@ test("new-key replaces the private key immediately and tool output is redacted",
   assert.equal((await f.request({ "x-api-key": old })).status, 401);
   fs.mkdirSync(path.join(f.projects, "sample"));
   fs.writeFileSync(path.join(f.projects, "sample", "test.txt"), f.key());
-  for (const stdio of [false, true]) {
-    const { call } = await f.connect(stdio);
-    assert.match((await call("read_project_file", { project: "sample", file: "test.txt" })).text, /redacted/);
-    assert.match((await call("read_project_file", { project: "sample", file: f.key() })).text, /redacted/);
-  }
+  const { call } = await f.connect();
+  assert.match((await call("read_project_file", { project: "sample", file: "test.txt" })).text, /redacted/);
+  assert.match((await call("read_project_file", { project: "sample", file: f.key() })).text, /redacted/);
 });
 
 test("simultaneous device sign-ins reuse the pending code until exit or expiry", async (t) => {
@@ -147,9 +124,6 @@ test("simultaneous device sign-ins reuse the pending code until exit or expiry",
   touch(path.join(f.home, "later"));
   assert.equal((await call("sign_in")).error, false);
   assert.equal(count(), 3);
-  const local = await f.connect(true);
-  assert.match((await local.call("sign_in")).text, /https:\/\/auth.openai.com\/browser/);
-  assert.equal(count(), 3);
 });
 
 const instructions = "Write a test file for this project.";
@@ -159,7 +133,7 @@ const taskId = (result) => {
 };
 
 for (const crossProcess of [false, true]) {
-  test("project lock prevents simultaneous starts " + (crossProcess ? "across stdio and HTTP" : "over HTTP"), async (t) => {
+  test("project lock prevents simultaneous starts " + (crossProcess ? "across two servers" : "in one server"), async (t) => {
     const f = await fixture(t);
     // Pause the first snapshot after its busy check until the other request answers.
     fs.writeFileSync(path.join(f.bin, "git"), `#!/bin/sh
@@ -173,7 +147,9 @@ PATH="\${PATH#*:}" exec git "$@"
 `, { mode: 0o755 });
     await f.start();
     const first = await f.connect();
-    const second = await f.connect(crossProcess);
+    const otherPort = crossProcess ? await freePort() : f.port;
+    if (crossProcess) await f.start(source, [], otherPort);
+    const second = await f.connect(otherPort);
     const args = { project: "shared", instructions };
     const start = first.call("start_task", args);
     await waitFor(() => fs.existsSync(path.join(f.home, "paused")));
@@ -303,7 +279,8 @@ test("Linux setup twice preserves the key and installs a working bundle with spa
 test("--help and --version describe the bundled command without creating files", async (t) => {
   const f = await fixture(t);
   const help = await f.command(bundle, ["--help"]);
-  assert.match(help, /Deputize.*node dist\/deputize\.mjs.*stdio.*remote setup.*remote new-key.*--version/is);
+  assert.equal(await f.command(bundle, []), help);
+  assert.match(help, /Deputize.*node dist\/deputize\.mjs.*remote setup.*remote new-key.*--version/is);
   assert.equal((await f.command(bundle, ["--version"])).trim(), JSON.parse(read("package.json")).version);
   assert.ok(!fs.existsSync(f.data));
 });
