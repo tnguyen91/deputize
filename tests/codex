@@ -34,7 +34,7 @@ EOF
     for i in $(seq 1 600); do
       if test -f finish; then
         echo '{"type":"item.completed","item":{"type":"agent_message","text":"All done"}}'
-        echo '{"type":"turn.completed"}'
+        echo '{"type":"turn.completed","usage":{"input_tokens":21047756,"cached_input_tokens":20840331,"output_tokens":32696}}'
         exit 0
       fi
       if test -f crash; then exit 1; fi

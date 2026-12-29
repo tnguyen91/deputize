@@ -72,7 +72,7 @@ Git takes a snapshot before the first run. `review_changes` compares that snapsh
 | `sign_in` | Returns a device link and one-time code. |
 | `sign_out` | Removes the sign-in used by Deputize. |
 | `start_task` | Starts work in a project and returns a task ID. |
-| `task_status` | Reports progress, commands, exit codes and the model’s response. |
+| `task_status` | Reports progress, ChatGPT plan usage, commands, exit codes and the model’s response. |
 | `continue_task` | Resumes the conversation with new instructions. |
 | `stop_task` | Stops a running task. Changes stay on disk. |
 | `list_tasks` | Lists the 20 most recent tasks. |
@@ -81,6 +81,10 @@ Git takes a snapshot before the first run. `review_changes` compares that snapsh
 | `read_project_file` | Reads lines from a regular text file up to 10 MiB in the project. |
 
 Without a model, Deputize picks the first visible entry from `codex debug models` in ascending priority order. It saves that choice with the task. Effort defaults to `high` when supported, otherwise to the model’s default. A follow-up keeps the earlier model, effort and internet setting unless you change them. When switching models, an unsupported prior effort falls back to the new model’s default rule.
+
+## Plan usage
+
+Each model call sends the whole conversation again, so long tasks cost far more than short ones. Deputize has Codex summarize the conversation at about 100,000 tokens. The model can lose details when that happens. `task_status` shows how much of your ChatGPT limits is used, and how much was used when the run started. Other Codex use at the same time counts too. Deputize does not stop a task that uses a lot. Small tasks and a lower effort use less.
 
 ## Settings
 

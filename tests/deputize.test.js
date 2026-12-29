@@ -233,6 +233,44 @@ test("tasks survive a restart, report completion and crash, and resume only once
   await call("stop_task", { task_id });
 });
 
+test("task_status shows what a run takes from the ChatGPT plan, while it runs and afterwards", async (t) => {
+  const f = await fixture(t);
+  await f.start();
+  const { call } = await f.connect();
+  const id = (await call("start_task", { project: "demo", instructions: "Write the demo result carefully." })).text.match(/[a-f0-9]{8}/)[0];
+  await waitFor(() => fs.existsSync(path.join(f.projects, "demo", "result.txt")));
+  assert.match(read(path.join(f.home, "launched.toml")), /^model_auto_compact_token_limit = 100000$/m);
+  assert.doesNotMatch((await call("task_status", { task_id: id })).text, /ChatGPT plan/);
+
+  const sessions = path.join(f.data, "codex-home", "sessions", "2026", "12", "29");
+  fs.mkdirSync(sessions, { recursive: true });
+  const resets = Math.floor(Date.now() / 1000) + 7200;
+  const record = (minutes, primary, secondary, resetsAt = resets) => JSON.stringify({
+    timestamp: new Date(Date.now() + minutes * 60_000).toISOString(), type: "event_msg",
+    payload: { type: "token_count", rate_limits: {
+      primary: primary && { used_percent: primary, window_minutes: 300, resets_at: resetsAt },
+      secondary: { used_percent: secondary, window_minutes: 10080, resets_at: resets + 86400 },
+    } },
+  }) + "\n";
+  const session = path.join(sessions, "rollout-2026-12-29T10-53-23-demo-thread.jsonl");
+  // The first record belongs to an earlier run, and the last line is still being written.
+  fs.writeFileSync(session, record(-60, 1, 5) + record(1, 2, 8) + record(2, 65, 17) + '{"type":"event_msg","payload":{"type":"token_count"');
+  const running = (await call("task_status", { task_id: id })).text;
+  assert.match(running, /: running/);
+  assert.match(running, /ChatGPT plan used: 5-hour limit 65% \(2% when this run started\), resets .+; 7-day limit 17% \(8% when this run started\)/);
+
+  // A limit that reset during the run has no comparable start, and some plans have no 5-hour limit.
+  fs.writeFileSync(session, record(1, 90, 8, resets - 9000) + record(2, 3, 9));
+  assert.match((await call("task_status", { task_id: id })).text, /5-hour limit 3%, resets/);
+  fs.writeFileSync(session, record(1, null, 8));
+  assert.match((await call("task_status", { task_id: id })).text, /ChatGPT plan used: 7-day limit 8%/);
+
+  touch(path.join(f.projects, "demo", "finish"));
+  const finished = (await call("task_status", { task_id: id, wait_seconds: 10 })).text;
+  assert.match(finished, /Tokens for the whole task, all runs: 21047756 in \(20840331 of them cached\), 32696 out\./);
+  assert.match(finished, /ChatGPT plan used/);
+});
+
 test("CLI rejects unknown arguments and setup from source before making changes", async (t) => {
   const f = await fixture(t);
   for (const args of [["other"], ["remote", "foo"], ["remote", "setup", "extra"]]) {
