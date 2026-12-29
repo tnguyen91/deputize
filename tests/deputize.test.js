@@ -271,6 +271,45 @@ test("task_status shows what a run takes from the ChatGPT plan, while it runs an
   assert.match(finished, /ChatGPT plan used/);
 });
 
+test("a run stops after 25 points of a ChatGPT limit, also after a restart, and can continue", async (t) => {
+  const f = await fixture(t);
+  const server = await f.start();
+  const first = await f.connect();
+  const costly = taskId(await first.call("start_task", { project: "costly", instructions }));
+  const result = path.join(f.projects, "costly", "result.txt");
+  await waitFor(() => fs.existsSync(result));
+  const sessions = path.join(f.data, "codex-home", "sessions");
+  fs.mkdirSync(sessions, { recursive: true });
+  const session = path.join(sessions, "rollout-demo-thread.jsonl");
+  const resets = Math.floor(Date.now() / 1000) + 7200;
+  const record = (used) => JSON.stringify({
+    timestamp: new Date(Date.now() + 1000).toISOString(),
+    payload: { type: "token_count", rate_limits: { primary: { used_percent: used, window_minutes: 300, resets_at: resets }, secondary: null } },
+  }) + "\n";
+  // High use from before the run does not count, and 24 points is still allowed.
+  fs.writeFileSync(session, record(60) + record(84));
+  server.kill("SIGKILL");
+  await once(server, "exit");
+  await f.start();
+  const { call } = await f.connect();
+  await delay(11_000);
+  assert.match((await call("task_status", { task_id: costly })).text, /: running/);
+  fs.appendFileSync(session, record(86));
+  const stopped = (await call("task_status", { task_id: costly, wait_seconds: 15 })).text;
+  assert.match(stopped, /: stopped/);
+  assert.match(stopped, /Deputize stopped this run after 26 points of the 5-hour limit\. .*Ask the user before calling continue_task/);
+  assert.equal(read(result), instructions);
+
+  fs.unlinkSync(session);
+  assert.equal((await call("continue_task", { task_id: costly, message: "Go on" })).error, false);
+  await waitFor(() => read(result) === "Go on");
+  const again = (await call("task_status", { task_id: costly })).text;
+  assert.match(again, /run 2 .*: running/);
+  assert.doesNotMatch(again, /Deputize stopped/);
+  await call("stop_task", { task_id: costly });
+  assert.doesNotMatch((await call("task_status", { task_id: costly })).text, /Deputize stopped/);
+});
+
 test("CLI rejects unknown arguments and setup from source before making changes", async (t) => {
   const f = await fixture(t);
   for (const args of [["other"], ["remote", "foo"], ["remote", "setup", "extra"]]) {

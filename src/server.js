@@ -20,6 +20,8 @@ const MAX_REPLY_CHARS = 12_000;
 // Every model call sends the whole conversation again. Without a limit, one long task grew to 212,000 tokens per call
 // and used 63% of a five-hour allowance, three quarters of it for text the model had already seen.
 const COMPACT_AT_TOKENS = 100_000;
+// Percentage points of any ChatGPT limit that one run may use.
+const MAX_PLAN_POINTS = 25;
 const SKIPPED_FOLDERS = new Set([".git", "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache"]);
 
 const projectsRoot = path.resolve(process.env.DEPUTIZE_PROJECTS || path.join(os.homedir(), "deputize-projects"));
@@ -371,12 +373,12 @@ function readEvents(task) {
   });
 }
 
-/** What the plan's limits showed during this run. Only Codex's session file has them, not its --json output. */
-function planUsage(task, threadId) {
+/** The plan's limits during this run. Only Codex's session file has them, not its --json output. */
+function planLimits(task, threadId) {
   const sessions = path.join(codexHome, "sessions");
-  if (!threadId || !fs.existsSync(sessions)) return null;
+  if (!threadId || !fs.existsSync(sessions)) return [];
   const session = fs.readdirSync(sessions, { recursive: true }).find((name) => name.endsWith(`${threadId}.jsonl`));
-  if (!session) return null;
+  if (!session) return [];
   const readings = fs.readFileSync(path.join(sessions, session), "utf8").split("\n").flatMap((line) => {
     if (!line.includes('"token_count"')) return [];
     try {
@@ -386,16 +388,18 @@ function planUsage(task, threadId) {
       return []; // Codex may still be writing the last line.
     }
   });
-  if (!readings.length) return null;
+  if (!readings.length) return [];
   return ["primary", "secondary"].flatMap((name) => {
     const [first, last] = [readings[0][name], readings.at(-1)[name]];
     if (!last) return [];
     const hours = last.window_minutes / 60;
     // The reported reset time wobbles by a second. A larger jump means the limit started again during the run.
     const comparable = first && Math.abs(first.resets_at - last.resets_at) < 60;
-    return `${hours < 24 ? `${hours}-hour` : `${hours / 24}-day`} limit ${last.used_percent}%`
-      + `${comparable ? ` (${first.used_percent}% when this run started)` : ""}, resets ${new Date(last.resets_at * 1000).toISOString().slice(0, 16)}Z`;
-  }).join("; ");
+    return {
+      name: `${hours < 24 ? `${hours}-hour` : `${hours / 24}-day`} limit`,
+      percent: last.used_percent, start: comparable ? first.used_percent : null, resets: last.resets_at,
+    };
+  });
 }
 
 /** The state comes from Codex's own log, so it stays correct after Claude restarts. */
@@ -439,8 +443,31 @@ function launch(task, instructions, codexArguments) {
   task.pid = child.pid ?? -1;
   task.processStart = processStart(task.pid);
   task.stopped = false;
+  delete task.limitReached;
   task.runStartedAt = Date.now();
   saveTask(task);
+}
+
+async function stopRun(task) {
+  if (onWindows) await run("taskkill", ["/pid", String(task.pid), "/t", "/f"], { windowsHide: true });
+  else process.kill(-task.pid, "SIGKILL");
+  task.stopped = true;
+  saveTask(task);
+}
+
+async function stopCostlyRuns() {
+  for (const task of allTasks()) {
+    if (!processIsAlive(task.pid, task.processStart)) continue;
+    const { state, threadId } = describeRun(task);
+    if (state !== "running") continue;
+    for (const { name, percent, start } of planLimits(task, threadId ?? task.threadId)) {
+      const points = percent - (start ?? 0);
+      if (points < MAX_PLAN_POINTS) continue;
+      task.limitReached = `${points} points of the ${name}`;
+      await stopRun(task);
+      break;
+    }
+  }
 }
 
 const sharedArguments = (task) => [
@@ -506,8 +533,13 @@ function statusReport(task) {
   const lines = [`Task ${task.id} in ${task.project}, run ${task.runs} on ${task.model}: ${current.state}`];
   const failedCommands = current.commands.filter((command) => command.exit_code !== 0).length;
   lines.push(`Commands run: ${current.commands.length}, failed: ${failedCommands}. See review_changes for file edits.`);
-  const plan = planUsage(task, current.threadId ?? task.threadId);
-  if (plan) lines.push(`ChatGPT plan used: ${plan}. Other Codex use at the same time counts too.`);
+  const plan = planLimits(task, current.threadId ?? task.threadId).map(({ name, percent, start, resets }) =>
+    `${name} ${percent}%${start === null ? "" : ` (${start}% when this run started)`}, resets ${new Date(resets * 1000).toISOString().slice(0, 16)}Z`);
+  if (current.state === "stopped" && task.limitReached) {
+    lines.push(`Deputize stopped this run after ${task.limitReached}. Changed files stay as they are. `
+      + `Ask the user before calling continue_task, which may use another ${MAX_PLAN_POINTS} points.`);
+  }
+  if (plan.length) lines.push(`ChatGPT plan used: ${plan.join("; ")}. Other Codex use at the same time counts too.`);
   if (current.otherTools.length) lines.push(`WARNING, unexpected outside tools used: ${current.otherTools.join(", ")}`);
 
   if (current.state === "running") {
@@ -751,10 +783,7 @@ function buildServer(requestKey) {
     { readOnlyHint: false, destructiveHint: true }, async ({ task_id }) => {
       const task = loadTask(task_id);
       if (describeRun(task).state !== "running") return "That task is not running.";
-      if (onWindows) await run("taskkill", ["/pid", String(task.pid), "/t", "/f"], { windowsHide: true });
-      else process.kill(-task.pid, "SIGKILL");
-      task.stopped = true;
-      saveTask(task);
+      await stopRun(task);
       return `Stopped task ${task.id}.`;
     });
 
@@ -844,6 +873,7 @@ async function main(args) {
   }
   writeConfig();
   serve(buildServer);
+  setInterval(() => stopCostlyRuns().catch((error) => console.error(`Could not check plan usage. ${error.message}`)), 10_000).unref();
 }
 
 try {

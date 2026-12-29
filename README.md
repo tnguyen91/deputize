@@ -84,7 +84,7 @@ Without a model, Deputize picks the first visible entry from `codex debug models
 
 ## Plan usage
 
-Each model call sends the whole conversation again, so long tasks cost far more than short ones. Deputize has Codex summarize the conversation at about 100,000 tokens. The model can lose details when that happens. `task_status` shows how much of your ChatGPT limits is used, and how much was used when the run started. Other Codex use at the same time counts too. Deputize does not stop a task that uses a lot. Small tasks and a lower effort use less.
+Each model call sends the whole conversation again, so long tasks cost far more than short ones. Deputize has Codex summarize the conversation at about 100,000 tokens. The model can lose details when that happens. `task_status` shows how much of your ChatGPT limits is used, and how much was used when the run started. Other Codex use at the same time counts too. Every ten seconds Deputize checks running tasks and stops a run once a limit has risen by 25 percentage points since the run started. It can go slightly over. Changed files stay, and `continue_task` picks the work up with another 25 points. This needs the server to be running. Small tasks and a lower effort use less.
 
 ## Settings
 
