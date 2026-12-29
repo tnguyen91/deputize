@@ -40,6 +40,12 @@ test("stdio bundle and HTTP expose the same 13 tools and manifest version", asyn
   assert.ok(await unpackExtension({ mcpbPath: "dist/deputize.mcpb", outputDir, silent: true }));
   assert.deepEqual(JSON.parse(read(path.join(outputDir, "manifest.json"))), manifest);
   assert.equal(read(path.join(outputDir, manifest.server.entry_point)), read(bundle));
+  assert.equal(read(path.join(outputDir, "LICENSE")), read("LICENSE"));
+  const notices = read(path.join(outputDir, "THIRD-PARTY-LICENSES.txt"));
+  // esbuild marks each bundled file with a path comment.
+  const libraries = new Set(read(bundle).match(/(?<=^\/\/ )(?:.*\/)?node_modules\/(?:@[^/]+\/)?[^/]+/gm));
+  assert.ok(libraries.size > 1);
+  for (const folder of libraries) assert.ok(notices.includes(read(path.join(folder, "LICENSE"))), folder);
   assert.deepEqual(manifest.compatibility.platforms, ["linux", "darwin", "win32"]);
   assert.equal(manifest.user_config.windows_sandbox.default, "elevated");
   for (const { client, call } of [local, remote]) {
