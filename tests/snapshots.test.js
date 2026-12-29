@@ -78,7 +78,7 @@ test("snapshot preserves unusual names, modes, links and nested repositories acr
   assert.match(first, /100755 .*\t-é\nscript\0/);
   assert.match(first, /120000 .*\tlink\0/);
   assert.equal(f.index("show", ":link"), "../outside");
-  assert.match(first, /160000 .*\tnested\0/);
+  assert.match(first, /100644 .*\tnested\/readme\0/);
   fs.renameSync(file(unusual), file("new"));
   fs.unlinkSync(file("link"));
   const next = await review();
@@ -213,5 +213,100 @@ test("an uncommitted nested repository does not prevent review", async (t) => {
   await f.start();
   const { call } = await f.connect();
   const task_id = await f.launch(call);
-  assert.match((await call("review_changes", { task_id })).text, /result.txt/);
+  touch(path.join(f.root, "nested", "draft"));
+  const review = (await call("review_changes", { task_id })).text;
+  assert.match(review, /result.txt/);
+  assert.match(review, /A nested\/draft/);
+});
+
+test("review shows edits inside nested repositories against their start or the cloned commit", async (t) => {
+  const f = await project(t);
+  const file = (name) => path.join(f.root, name);
+  const identity = ["-c", "user.name=Test", "-c", "user.email=test"];
+  const origin = path.join(f.home, "origin");
+  f.git("init", "-q", origin);
+  fs.mkdirSync(path.join(origin, "dist"));
+  for (const [name, text] of [[".gitignore", "dist\n"], ["dist/built", "old\n"], ["code", "one\n"], ["same", "same\n"], [".env", "synthetic\n"]]) {
+    fs.writeFileSync(path.join(origin, name), text);
+  }
+  f.git("-C", origin, "add", "-f", ".");
+  f.git("-C", origin, ...identity, "commit", "-qm", "first");
+  fs.writeFileSync(path.join(origin, "code"), "one\ntwo\n");
+  f.git("-C", origin, ...identity, "commit", "-qam", "second");
+  f.git("clone", "-q", origin, "early");
+  fs.appendFileSync(file("early/code"), "edited before the task\n");
+  await f.start();
+  const { call } = await f.connect();
+  const task_id = await f.launch(call);
+  const review = async (name) => {
+    const result = await call("review_changes", { task_id, ...(name && { file: name }) });
+    assert.equal(result.error, false, result.text);
+    return result.text;
+  };
+  assert.doesNotMatch(await review(), /early/);
+
+  // One full and one shallow clone. The edit in the shallow one is committed.
+  f.git("clone", "-q", origin, "late");
+  f.git("clone", "-q", "--depth=1", "file://" + origin, "shallow");
+  for (const folder of ["early", "late", "shallow"]) fs.appendFileSync(file(folder + "/code"), "edited by the task\n");
+  f.git("-C", "shallow", ...identity, "commit", "-qam", "local");
+  fs.writeFileSync(file("late/dist/built"), "new\n");
+  fs.writeFileSync(file("late/added"), "added\n");
+  // Settings inside a task's repository must never run commands here.
+  const marker = path.join(f.home, "config-ran");
+  for (const key of ["core.fsmonitor", "diff.external", "core.pager", "core.sshCommand"]) f.git("-C", "late", "config", key, `touch '${marker}'`);
+
+  const overview = await review();
+  for (const line of ["M early/code +1 -0", "M late/code +1 -0", "M shallow/code +1 -0", "M late/dist/built +1 -1", "A late/added +1 -0"]) {
+    assert.ok(overview.split("\n").includes(line), line + " missing in\n" + overview);
+  }
+  assert.match(overview, /^6 files changed, \+6 -1/);
+  assert.doesNotMatch(overview, /same|\.env/);
+  const diff = await review("early/code");
+  assert.match(diff, /^\+edited by the task$/m);
+  assert.match(diff, /^ edited before the task$/m);
+  assert.match(await review("late/code"), /^\+edited by the task$/m);
+  assert.ok(!fs.existsSync(marker));
+
+  // A repository that is broken, or that points outside the project, still gets reviewed, without its history.
+  fs.rmSync(file("late/.git"), { recursive: true });
+  fs.mkdirSync(file("late/.git"));
+  fs.rmSync(file("shallow/.git"), { recursive: true });
+  fs.symlinkSync(path.join(origin, ".git"), file("shallow/.git"));
+  const without = await review();
+  assert.match(without, /^A late\/code \+3 -0$/m);
+  assert.match(without, /^A shallow\/code \+3 -0$/m);
+});
+
+test("a baseline from before nested files were recorded compares with the recorded commit", async (t) => {
+  const f = await project(t);
+  f.git("init", "-q", "nested");
+  fs.writeFileSync(path.join(f.root, "nested", "code"), "one\n");
+  f.git("-C", "nested", "add", "code");
+  f.git("-C", "nested", "-c", "user.name=Test", "-c", "user.email=test", "commit", "-qm", "first");
+  await f.start();
+  const { call } = await f.connect();
+  const task_id = await f.launch(call);
+  const file = path.join(f.data, "tasks", task_id + ".json");
+  const task = JSON.parse(read(file));
+  const commit = f.git("-C", "nested", "rev-parse", "HEAD").trim();
+  f.index("update-index", "--force-remove", "nested/code");
+  f.index("update-index", "--add", "--cacheinfo", "160000", commit, "nested");
+  task.treeBefore = f.index("write-tree").trim();
+  fs.writeFileSync(file, JSON.stringify(task));
+  fs.appendFileSync(path.join(f.root, "nested", "code"), "two\n");
+  assert.match((await call("review_changes", { task_id })).text, /^M nested\/code \+1 -0$/m);
+});
+
+test("review names edited files first and folds folders full of new ones", async (t) => {
+  const f = await project(t);
+  fs.writeFileSync(path.join(f.root, "zebra"), "one\n");
+  await f.start();
+  const { call } = await f.connect();
+  const task_id = await f.launch(call);
+  fs.appendFileSync(path.join(f.root, "zebra"), "two\n");
+  fs.mkdirSync(path.join(f.root, "cache", "deep"), { recursive: true });
+  for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(f.root, "cache", "deep", "f" + i), "x\n");
+  const lines = (await call("review_changes", { task_id })).text.split("\n");
+  assert.deepEqual(lines, ["302 files changed, +302 -0", "M zebra +1 -0", "A result.txt +1 -0", "A cache/ (300 new files, +300)"]);
 });

@@ -31,7 +31,8 @@ test("bundle exposes the 13 tools, its version and instructions", async (t) => {
   assert.match((await call("check_setup")).text, /stand-in Codex.*Signed in: yes/s);
   assert.match((await call("list_models")).text, /cobalt/);
   assert.match((await call("install_codex")).text, /already installed/);
-  assert.match(client.getInstructions(), /own computer.*list_project_files.*read_project_file.*review_changes.*public repository.*allow_internet/);
+  assert.match(client.getInstructions(), /save.*Claude usage.*check.*end your turn.*own computer.*public repository.*allow_internet/s);
+  assert.ok(client.getInstructions().length < 2000, "Claude Code cuts instructions after 2 KB");
 });
 
 test("README lists every tool", () => {
@@ -308,6 +309,37 @@ test("a run stops after 25 points of a ChatGPT limit, also after a restart, and 
   assert.doesNotMatch(again, /Deputize stopped/);
   await call("stop_task", { task_id: costly });
   assert.doesNotMatch((await call("task_status", { task_id: costly })).text, /Deputize stopped/);
+});
+
+test("a finished task answers briefly with the check's recorded exit code and the changed files", async (t) => {
+  const f = await fixture(t);
+  await f.start();
+  const { call } = await f.connect();
+  const check = "npm test -- --grep 'date parser'";
+  const ran = (command, exit_code, aggregated_output = "") =>
+    JSON.stringify({ type: "item.completed", item: { type: "command_execution", command, exit_code, aggregated_output } }) + "\n";
+  const proper = `/bin/bash -lc "npm test -- --grep 'date parser'"`;
+  const cases = [
+    [ran("/bin/bash -lc ls", 0) + ran(proper, 1) + ran(proper, 0), /Check passed: exit 0 for npm test/],
+    [ran(`/bin/bash -lc "cd sub && npm test -- --grep 'date parser'"`, 0) + ran("/bin/bash -lc ls", 0), /Check passed: exit 0 for .*, with 1 later command/],
+    [ran(proper, 1, "3 tests failed"), /Check FAILED: exit 1 for .*3 tests failed/s],
+    // The pipe hides the exit code of the test.
+    [ran(`/bin/bash -lc "npm test -- --grep 'date parser' | tail"`, 0), /Check NOT PROVEN/],
+    ["", /Check NOT PROVEN/],
+  ];
+  for (const [index, [log, expected]] of cases.entries()) {
+    const project = "check" + index;
+    fs.writeFileSync(path.join(f.home, "ran"), log);
+    const started = await call("start_task", { project, instructions, check });
+    assert.match(started.text, /end your turn/i);
+    const result = path.join(f.projects, project, "result.txt");
+    await waitFor(() => fs.existsSync(result) && read(result).includes(check));
+    touch(path.join(f.projects, project, "finish"));
+    const { text } = await call("task_status", { task_id: taskId(started), wait_seconds: 10 });
+    assert.match(text, expected);
+    assert.match(text, /2 files changed.*A finish.*A result.txt/s);
+    assert.equal(/Last commands/.test(text), !/Check passed/.test(text) && log !== "");
+  }
 });
 
 test("CLI rejects unknown arguments and setup from source before making changes", async (t) => {
