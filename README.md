@@ -133,6 +133,8 @@ Only one task can run per project at a time. Status calls can wait up to 150 sec
 
 Stop active tasks. Get the updated source and run `npm ci` and `npm run build` again. On Linux, rerun `node dist/deputize.mjs remote setup` to refresh the service. It keeps its settings. On macOS or Windows restart `node dist/deputize.mjs remote`.
 
+Claude keeps its own copy of the tool list. If an update changed the tools, open the connector’s page in Claude, choose **Refresh tools list** in the three-dot menu and start a new chat. Open chats keep the old list.
+
 Ask Claude to run `check_setup`. If the private CLI version differs from the one Deputize needs, call `install_codex` before starting tasks. Deputize leaves `DEPUTIZE_CODEX_BINARY` overrides alone.
 
 ## Uninstalling
