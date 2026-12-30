@@ -5,6 +5,7 @@ import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { before, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -167,7 +168,7 @@ PATH="\${PATH#*:}" exec git "$@"
   });
 }
 
-test("dead lock owner is reclaimed and launch restores the key deny rule", async (t) => {
+test("dead lock owner is reclaimed and launch restores the deny rules", async (t) => {
   const f = await fixture(t);
   await f.start();
   const { call } = await f.connect();
@@ -179,7 +180,10 @@ test("dead lock owner is reclaimed and launch restores the key deny rule", async
   assert.ok(!fs.existsSync(lock));
   await waitFor(() => fs.existsSync(path.join(f.projects, "sample", "result.txt")));
   const config = read(path.join(f.home, "launched.toml"));
-  assert.ok(config.includes(JSON.stringify(f.keyFile) + ' = "deny"'));
+  // Through the sockets in /run/user a command could have systemd run something outside the sandbox.
+  for (const hidden of [f.keyFile, "/run/user/" + os.userInfo().uid]) {
+    assert.ok(config.includes(JSON.stringify(hidden) + ' = "deny"'), hidden);
+  }
   assert.match(config, /\[permissions.deputize-internet\]\nextends = "deputize"/);
   assert.match(read(path.join(f.home, "launched-internet.toml")), /default_permissions = "deputize-internet"/);
   assert.equal((await call("stop_task", { task_id })).error, false);
@@ -342,9 +346,36 @@ test("a finished task answers briefly with the check's recorded exit code and th
   }
 });
 
+test("wait ends with the task and reports it, with the installed service's settings", async (t) => {
+  const f = await fixture(t);
+  await f.command(bundle, ["remote", "setup"]);
+  const { call } = await f.connect();
+  // Another shell knows none of the settings.
+  const original = { ...f.env };
+  for (const name of Object.keys(f.env)) if (name.startsWith("DEPUTIZE_")) delete f.env[name];
+  t.after(() => Object.assign(f.env, original));
+  const echo = { type: "command_execution", command: "echo " + f.key(), exit_code: 0 };
+  fs.writeFileSync(path.join(f.home, "ran"), JSON.stringify({ type: "item.completed", item: echo }) + "\n");
+  for (const [ending, code, expected] of [["finish", 0, /: finished.*A result.txt.*echo \[redacted\].*All done/s], ["crash", 1, /: crashed/]]) {
+    const started = await call("start_task", { project: ending, instructions });
+    const task_id = taskId(started);
+    const [, program, script] = started.text.match(/"([^"]+)" "([^"]+)" wait ([a-f0-9]{8})/);
+    assert.deepEqual([program, script], [process.execPath, path.join(f.data, "deputize.mjs")]);
+    const folder = path.join(f.projects, ending);
+    await waitFor(() => fs.existsSync(path.join(folder, "result.txt")));
+    let ended = false;
+    const waiting = f.command(script, ["wait", task_id], code).finally(() => { ended = true; });
+    await delay(1500);
+    assert.equal(ended, false, "wait ended before the task");
+    touch(path.join(folder, ending));
+    assert.match(await waiting, expected);
+  }
+  assert.match(await f.command(bundle, ["wait", "aaaabbbb"], 1), /No task aaaabbbb/);
+});
+
 test("CLI rejects unknown arguments and setup from source before making changes", async (t) => {
   const f = await fixture(t);
-  for (const args of [["other"], ["remote", "foo"], ["remote", "setup", "extra"]]) {
+  for (const args of [["other"], ["remote", "foo"], ["remote", "setup", "extra"], ["wait"], ["wait", "../x"], ["wait", "aaaabbbb", "extra"]]) {
     assert.match(await f.command(source, args, 1), /Usage/);
   }
   assert.match(await f.command(source, ["remote", "setup"], 1), /npm run build/);
@@ -425,7 +456,7 @@ test("--help and --version describe the bundled command without creating files",
   const f = await fixture(t);
   const help = await f.command(bundle, ["--help"]);
   assert.equal(await f.command(bundle, []), help);
-  assert.match(help, /Deputize.*node dist\/deputize\.mjs.*remote setup.*remote new-key.*--version/is);
+  assert.match(help, /Deputize.*node dist\/deputize\.mjs.*remote setup.*remote new-key.*wait <task>.*--version/is);
   assert.equal((await f.command(bundle, ["--version"])).trim(), JSON.parse(read("package.json")).version);
   assert.ok(!fs.existsSync(f.data));
 });

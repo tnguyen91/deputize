@@ -14,7 +14,7 @@ const unitFile = path.join(unitFolder, unit);
 // The shell always has a PATH, so the installed one wins. Only the service gets it: setup itself must not search it.
 let servicePath = process.env.PATH || "";
 // This runs before anything reads the settings, here or in server.js.
-if (process.platform === "linux" && process.argv.slice(2).join(" ") === "remote setup" && fs.existsSync(unitFile)) {
+if (process.platform === "linux" && /^(remote setup|wait)\b/.test(process.argv.slice(2).join(" ")) && fs.existsSync(unitFile)) {
   for (const [, setting] of fs.readFileSync(unitFile, "utf8").matchAll(/^Environment=("(?:DEPUTIZE_\w+|PATH)=.*")$/gm)) {
     const [, name, value] = JSON.parse(setting.replaceAll("%%", "%")).match(/^(\w+)=(.*)$/s);
     if (name === "PATH") servicePath = value;

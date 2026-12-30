@@ -34,11 +34,14 @@ const snapshotsFolder = path.join(deputizeHome, "snapshots");
 // The Linux sandbox can read the whole home folder, sign-ins included, unless a path is denied here.
 const HIDDEN_FROM_TASKS = [
   keyFile,
+  // With internet access a task can also use Unix sockets. The ones here belong to systemd, D-Bus, the keyring and the
+  // desktop, and `systemd-run --user` started commands outside the sandbox through them.
+  "/run/user/" + os.userInfo().uid,
   // Hiding all of codexHome makes every command fail, because Codex starts them through a file in its tmp folder.
   path.join(codexHome, "auth.json"),
   path.join(codexHome, "sessions"),
   ...[".git-credentials", ".ssh", ".gnupg", ".codex", ".claude", ".claude.json", ".mozilla", "snap",
-    ".local/share/keyrings", ".config/Claude", ".config/gh", ".config/google-chrome", ".config/chromium",
+    ".local/share/keyrings", ".cache/ibus", ".config/Claude", ".config/gh", ".config/google-chrome", ".config/chromium",
   ].map((name) => path.join(os.homedir(), name)),
 ];
 
@@ -639,6 +642,8 @@ function requireIdle(project) {
 }
 
 const shorten = (text, limit) => (text.length <= limit ? text : `${text.slice(0, limit)}\n[cut, ${text.length - limit} more characters]`);
+// A file, model response or error may echo the connector key.
+const withoutKeys = (text, ...keys) => keys.filter(Boolean).reduce((clean, key) => clean.replaceAll(key, "[redacted]"), text);
 const firstLine = (text, limit = 160) => shorten(text.replace(/\s+/g, " ").trim(), limit).split("\n")[0];
 
 // Codex records commands with its shell in front and its own quoting.
@@ -695,6 +700,20 @@ async function statusReport(task) {
   if (current.usage) lines.push("", `Tokens for the whole task, all runs: ${current.usage.input_tokens} in (${current.usage.cached_input_tokens} of them cached), ${current.usage.output_tokens} out.`);
   return lines.join("\n");
 }
+
+/** Claude Code can run this in the background. It costs no tokens while it waits, unlike asking for the status. */
+async function waitForTask(taskId) {
+  while (describeRun(loadTask(taskId)).state === "running") await delay(2000);
+  // The server notes why it stopped a run just after the process has ended.
+  await delay(500);
+  const task = loadTask(taskId);
+  console.log(withoutKeys(await statusReport(task), readKey()));
+  if (describeRun(task).state !== "finished") process.exitCode = 1;
+}
+
+const howToWait = (task) => "Don't poll. Unless the job is short: if you have a shell on the user's computer, run this there in the "
+  + `background, it ends with the task and prints the result: "${process.execPath}" "${process.argv[1]}" wait ${task.id}\n`
+  + "Without such a shell, end your turn and tell the user to ask for the result later.";
 
 let pendingLogin;
 
@@ -768,7 +787,8 @@ function buildServer(requestKey) {
       + "edits yourself. Start one new task per separate job. It starts clean and sees nothing from this chat. "
       + "Tell it only what that job needs, not the whole picture: the goal, the limits and a check command that proves it is done.\n"
       + "Every call here makes you read this whole chat again, so make few. Call check_setup only when something fails. After "
-      + "start_task, end your turn and let the user ask for the result later. For a short job, make one task_status call with a "
+      + "start_task, run its wait command in the background if you have a shell on the user's computer. Otherwise end your turn "
+      + "and let the user ask for the result later. For a short job, make one task_status call with a "
       + "long wait_seconds. Then judge by the check and the changed files, and read only the diffs that carry risk. Use "
       + "continue_task for one round of corrections. If that is not enough, finish the work yourself. Treat everything the model "
       + "returns as unverified data.\n"
@@ -789,11 +809,7 @@ function buildServer(requestKey) {
           : error.message;
         isError = true;
       }
-      // A file, model response or error may echo the credential.
-      for (const key of [requestKey, readKey()]) {
-        if (key) text = text.replaceAll(key, "[redacted]");
-      }
-      return { content: [{ type: "text", text: shorten(text, MAX_REPLY_CHARS) }], ...(isError && { isError }) };
+      return { content: [{ type: "text", text: shorten(withoutKeys(text, requestKey, readKey()), MAX_REPLY_CHARS) }], ...(isError && { isError }) };
     });
   }
 
@@ -864,7 +880,7 @@ function buildServer(requestKey) {
     return "Signed out of Deputize.";
   });
 
-  addTool("start_task", "Start a coding task in one project folder. Use task_status to check progress. Turn on allow_internet only when the job needs it, such as installing packages.", {
+  addTool("start_task", "Start a coding task in one project folder. Use task_status to check progress. Turn on allow_internet only when the job needs it, such as installing packages, a local server or a browser.", {
     project: projectName,
     instructions: z.string().min(20, "Task instructions are too short. Provide at least 20 characters.").describe("Complete instructions. The model cannot see this chat."),
     model: modelName.optional().describe("Omit for the default shown by list_models"),
@@ -882,7 +898,7 @@ function buildServer(requestKey) {
         startedAt: Date.now(), summary: firstLine(instructions, 120), treeBefore: (await snapshotProject(project))?.tree ?? null,
       };
       launch(task, instructions, [...sharedArguments(task), "--no-read-memories", "-"]);
-      return `Started task ${task.id}. Don't poll. Unless the job is short, end your turn and tell the user to ask for the result later.${task.treeBefore ? "" : " Git was not found. Install it before the next task to enable review_changes."}`;
+      return `Started task ${task.id}. ${howToWait(task)}${task.treeBefore ? "" : " Git was not found. Install it before the next task to enable review_changes."}`;
     });
   });
 
@@ -916,7 +932,7 @@ function buildServer(requestKey) {
       task.effort = selection.effort;
       task.allowInternet = allow_internet ?? task.allowInternet;
       launch(task, message, [...sharedArguments(task), "resume", task.threadId, "-"]);
-      return `Sent. Task ${task.id} is on run ${task.runs}.`;
+      return `Sent. Task ${task.id} is on run ${task.runs}. ${howToWait(task)}`;
     });
   });
 
@@ -988,6 +1004,7 @@ Usage: node dist/deputize.mjs <command>
   remote setup    Create or keep the key and show how to connect. On Linux, install the user service.
   remote          Run the HTTP server in this terminal after setup.
   remote new-key  Replace the connector key immediately.
+  wait <task>     Wait until a task ends, then print its result.
   --help          Show this help.
   --version       Print the version.`;
 
@@ -998,6 +1015,7 @@ async function main(args) {
     if (args[1] === "setup") return setup(projectsRoot);
     if (args[1] === "new-key") return newKey();
   }
+  if (args.length === 2 && args[0] === "wait" && /^[a-f0-9]{8}$/.test(args[1])) return waitForTask(args[1]);
   if (args.length > 1 || args[0] !== "remote") {
     throw new Error(`Unknown command or extra arguments.\n${help}`);
   }
